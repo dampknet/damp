@@ -1,23 +1,27 @@
 import { prisma } from "@/lib/prisma";
 import { logActivity } from "@/lib/activity";
 import { notify } from "@/lib/notifications";
-import { getAutoInventoryStatus } from "@/lib/inventory-status";
-import { generateItemCode, getSitePrefix } from "@/lib/inventory-upload";
-import { warehouseCode } from "@/lib/item-type-registry";
 import type { EquipmentCondition, Prisma } from "@prisma/client";
+import { cleanRoom, isTrackedItem, parseTakes } from "@/lib/rooms";
+import { addToRoom } from "@/lib/rooms-db";
+import { addToCondition, refreshStatus } from "@/lib/conditions-db";
 
 // Issued = used at the destination + returned to the store + still out.
 // This file is the ONLY place that puts returned items back into stock.
 
 export const CONDITIONS: EquipmentCondition[] = ["NEW", "UNUSED", "USED", "FAULTY"];
+
+// A returnable item fully used at the destination is closed with this in returnedBy (nothing will come back).
+export const KEPT_AT_SITE = "Kept at site";
 const isCondition = (c: unknown): c is EquipmentCondition => typeof c === "string" && (CONDITIONS as string[]).includes(c);
 
 const issueSelect = {
   id: true, groupId: true, inventorySiteId: true, quantityTaken: true, quantityUsed: true, quantityReturned: true,
   takenBy: true, conditionAtIssue: true, status: true, deliveryStatus: true, destinationName: true, destinationSiteId: true, expectedReturnAt: true,
-  inventoryItem: { select: { id: true, name: true, itemType: true, typeId: true, subTypeId: true, manufacturer: true, model: true, unit: true, uncountable: true, condition: true } },
+  fromLocations: true,
+  inventoryItem: { select: { id: true, name: true, itemCode: true, itemType: true, typeId: true, subTypeId: true, manufacturer: true, model: true, location: true, unit: true, uncountable: true, condition: true, typeRef: { select: { tracked: true } } } },
   inventorySite: { select: { name: true } },
-  lines: { select: { id: true, usedAt: true, returnedAt: true, assetInstance: { select: { id: true, entityCode: true, condition: true } } } },
+  lines: { select: { id: true, usedAt: true, returnedAt: true, assetInstance: { select: { id: true, entityCode: true, condition: true, location: true } } } },
 } satisfies Prisma.WarehouseIssueSelect;
 
 export type IssueForReturn = Prisma.WarehouseIssueGetPayload<{ select: typeof issueSelect }>;
@@ -43,6 +47,11 @@ export function defaultReturnCondition(i: IssueForReturn): EquipmentCondition {
   return isCondition(i.conditionAtIssue) ? i.conditionAtIssue : i.inventoryItem.condition;
 }
 
+// Room a bulk return goes back into by default: the (largest) room it was taken from.
+export function defaultReturnRoom(i: IssueForReturn): string {
+  return parseTakes(i.fromLocations).find((t) => t.location)?.location ?? "";
+}
+
 export type ReceiveInput = {
   issueId:    string;
   returnedBy: string;
@@ -52,9 +61,15 @@ export type ReceiveInput = {
   condition?: EquipmentCondition;
   // tracked items: which units came back, and their condition
   units?:     { lineId: string; condition: EquipmentCondition }[];
+  // Room it goes back into. Bulk: undefined = where it was taken from, "" = no location.
+  // Units: undefined or "" = each unit back to the room it came from.
+  location?:  string;
 };
 
-export type ReceiveResult = { ok: true; units: number; item: string; siteName: string; destination: string | null; settled: boolean } | { ok: false; message: string };
+export type ReceiveResult =
+  | { ok: true; units: number; item: string; siteName: string; destination: string | null; settled: boolean;
+      issueId: string; warehouseId: string; returnId: string; unit: string; conditions: EquipmentCondition[]; note: string | null }
+  | { ok: false; message: string };
 
 export async function receiveReturn(input: ReceiveInput, actorEmail: string): Promise<ReceiveResult> {
   const issue = await loadIssueForReturn(input.issueId);
@@ -94,57 +109,21 @@ export async function receiveReturn(input: ReceiveInput, actorEmail: string): Pr
   if (!Number.isFinite(qty) || qty < 1) return { ok: false, message: "Enter how many came back (at least 1)." };
   if (qty > maxBack) return { ok: false, message: `Only ${maxBack} can come back for this item (issued ${issue.quantityTaken}${issue.quantityUsed != null ? `, used ${issue.quantityUsed}` : ""}${issue.quantityReturned ? `, already returned ${issue.quantityReturned}` : ""}).` };
 
-  // A condition different from the stock line's (e.g. Faulty) goes to a separate stock line.
-  // Prepare item codes for any line that has to be created BEFORE the transaction, so no query runs
-  // outside it while it is open.
   const now = new Date();
-  const otherConditions = new Set<EquipmentCondition>(tracked ? units.map((u) => u.condition) : [bulkCondition]);
-  otherConditions.delete(item.condition);
-  const newCodes = new Map<EquipmentCondition, string>();
-  if (otherConditions.size) {
-    const sitePrefix = await getSitePrefix(issue.inventorySiteId);
-    const typeCode   = item.typeId ? await warehouseCode(issue.inventorySiteId, item.typeId) : undefined;
-    for (const c of otherConditions) {
-      const exists = await prisma.inventoryItem.findFirst({
-        where: { inventorySiteId: issue.inventorySiteId, name: item.name, isDeleted: false, condition: c }, select: { id: true },
-      });
-      if (!exists) newCodes.set(c, await generateItemCode({ itemType: item.itemType, code: typeCode, sitePrefix }));
-    }
-  }
 
+  // Rooms only matter for stock counted by quantity, or units.
+  const usesRooms = !item.uncountable && !isTrackedItem(item);
+  const room = input.location === undefined ? (usesRooms ? defaultReturnRoom(issue) : "") : cleanRoom(input.location);
+
+  let returnId = "";
   await prisma.$transaction(async (tx) => {
-    // Stock line for a given condition at this warehouse: the issued item if the condition is the same,
-    // otherwise an existing line with that condition, otherwise a new one.
-    const targetFor = async (condition: EquipmentCondition) => {
-      if (condition === item.condition) return item.id;
-      const existing = await tx.inventoryItem.findFirst({
-        where:  { inventorySiteId: issue.inventorySiteId, name: item.name, isDeleted: false, condition },
-        select: { id: true },
-      });
-      if (existing) return existing.id;
-      const code = newCodes.get(condition);
-      if (!code) throw new Error("A stock line for this condition was just created by someone else — please try again.");
-      newCodes.delete(condition);   // one new line per condition
-      const created = await tx.inventoryItem.create({
-        data: {
-          inventorySiteId: issue.inventorySiteId, itemType: item.itemType, typeId: item.typeId, subTypeId: item.subTypeId, name: item.name,
-          itemCode: code,
-          manufacturer: item.manufacturer, model: item.model, unit: item.unit,
-          quantity: 0, uncountable: false, reorderLevel: 0, status: "OUT_OF_STOCK", condition,
-        },
-        select: { id: true },
-      });
-      return created.id;
-    };
+    // Everything comes back onto the same item; its condition is recorded on the unit, or in the
+    // item's split by condition (items counted by quantity).
+    const targetFor = async (_condition: EquipmentCondition) => item.id;
 
     const addStock = async (itemId: string, n: number) => {
       if (item.uncountable) return;
-      const updated = await tx.inventoryItem.update({
-        where: { id: itemId }, data: { quantity: { increment: n } },
-        select: { quantity: true, reorderLevel: true, status: true, uncountable: true },
-      });
-      const status = getAutoInventoryStatus({ quantity: updated.quantity, reorderLevel: updated.reorderLevel, preferredStatus: updated.status, uncountable: updated.uncountable });
-      if (status !== updated.status) await tx.inventoryItem.update({ where: { id: itemId }, data: { status } });
+      await tx.inventoryItem.update({ where: { id: itemId }, data: { quantity: { increment: n } } });
     };
 
     if (tracked) {
@@ -152,14 +131,20 @@ export async function receiveReturn(input: ReceiveInput, actorEmail: string): Pr
         const target = await targetFor(u.condition);
         await tx.assetInstance.update({
           where: { id: u.line.assetInstance.id },
-          data:  { inventoryItemId: target, condition: u.condition, status: "AVAILABLE" },
+          data:  { inventoryItemId: target, condition: u.condition, status: "AVAILABLE", ...(room ? { location: room } : {}) },
         });
         await tx.warehouseIssueLine.update({ where: { id: u.line.id }, data: { returnedAt: now } });
         await addStock(target, 1);   // the unit was taken off stock when issued; it only needs adding back
+        // Item counted by quantity whose unit code was scanned: its room count goes up too.
+        if (usesRooms) await addToRoom(tx, target, 1, room || u.line.assetInstance.location);
       }
     } else {
-      await addStock(await targetFor(bulkCondition), qty);
+      const target = await targetFor(bulkCondition);
+      await addStock(target, qty);
+      if (!item.uncountable) await addToCondition(tx, target, qty, bulkCondition);
+      if (usesRooms) await addToRoom(tx, target, qty, room);
     }
+    if (!item.uncountable) await refreshStatus(tx, item.id);
 
     const returnedTotal = issue.quantityReturned + qty;
     const settled       = (issue.quantityUsed ?? 0) + returnedTotal >= issue.quantityTaken;
@@ -176,7 +161,8 @@ export async function receiveReturn(input: ReceiveInput, actorEmail: string): Pr
       },
     });
 
-    await tx.issueReturn.create({
+    const created = await tx.issueReturn.create({
+      select: { id: true },
       data: {
         warehouseIssueId: issue.id,
         quantity:         qty,
@@ -187,38 +173,77 @@ export async function receiveReturn(input: ReceiveInput, actorEmail: string): Pr
         note,
       },
     });
+    returnId = created.id;
   }, { timeout: 30000 });
 
   const settledNow = (issue.quantityUsed ?? 0) + issue.quantityReturned + qty >= issue.quantityTaken;
-  return { ok: true, units: qty, item: item.name, siteName: issue.inventorySite.name, destination: issue.destinationName, settled: settledNow };
+  return {
+    ok: true, units: qty, item: item.name, siteName: issue.inventorySite.name, destination: issue.destinationName, settled: settledNow,
+    issueId: issue.id, warehouseId: issue.inventorySiteId, returnId, unit: item.unit || "pcs",
+    conditions: [...new Set(tracked ? units.map((u) => u.condition) : [bulkCondition])], note,
+  };
 }
 
-// Activity log + bell notification for a received return (server-only; not callable from the browser).
-export async function recordReturnEffects(r: Extract<ReceiveResult, { ok: true }>, input: ReceiveInput, actorEmail: string, warehouseId: string) {
-  const from = r.destination ? ` from ${r.destination}` : "";
-  await logActivity({
-    type:       "INVENTORY_EQUIPMENT_RETURNED",
-    title:      `Returned: ${r.units} × ${r.item} to ${r.siteName}${from}`,
-    details:    `Brought back by ${input.returnedBy}. Received by ${actorEmail}.${input.note ? ` Note: ${input.note}.` : ""}${r.settled ? " Item fully accounted for." : ""}`,
-    actorEmail,
-    entityType: "INVENTORY_ITEM",
-    entityId:   input.issueId,
-  });
-  await notify({
-    type:       "ITEM_RETURNED",
-    title:      `${r.units} × ${r.item} returned to ${r.siteName}${from}`,
-    body:       `Brought back by ${input.returnedBy}.${input.note ? ` Note: ${input.note}` : ""}`,
-    link:       `/store/sites/${warehouseId}/issues`,
-    actorEmail,
-    details: {
-      items: [{ name: r.item, qty: `${r.units}` }],
-      rows: [
-        ["Returned to", r.siteName],
-        ["Coming back from", r.destination],
-        ["Brought back by", input.returnedBy],
-        ["Note", input.note],
-      ],
-      actorLabel: "Received by",
-    },
-  });
+export type ReturnDone = Extract<ReceiveResult, { ok: true }>;
+
+const COND_LABEL: Record<EquipmentCondition, string> = { NEW: "New", UNUSED: "Unused", USED: "Used", FAULTY: "Faulty" };
+
+// Receive several returns in one go. Each item is saved on its own, so one bad item doesn't block the rest.
+export async function receiveReturnsBatch(inputs: ReceiveInput[], actorEmail: string) {
+  const done: ReturnDone[] = [];
+  const failed: string[] = [];
+  for (const input of inputs) {
+    const r = await receiveReturn(input, actorEmail);
+    if (r.ok) { done.push(r); continue; }
+    const row = await prisma.warehouseIssue.findUnique({ where: { id: input.issueId }, select: { inventoryItem: { select: { name: true } } } });
+    failed.push(`${row?.inventoryItem.name ?? "Item"}: ${r.message}`);
+  }
+  return { done, failed };
+}
+
+// Activity log + ONE bell notification (so one email per recipient) per warehouse for a batch of returns.
+// Server-only; not callable from the browser.
+export async function recordReturnsBatchEffects(done: ReturnDone[], returnedBy: string, actorEmail: string) {
+  const byWarehouse = new Map<string, ReturnDone[]>();
+  for (const r of done) byWarehouse.set(r.warehouseId, [...(byWarehouse.get(r.warehouseId) ?? []), r]);
+
+  for (const [warehouseId, rows] of byWarehouse) {
+    const siteName = rows[0].siteName;
+    const places   = [...new Set(rows.map((r) => r.destination).filter(Boolean))] as string[];
+    const from     = places.length ? ` from ${places.join(", ")}` : "";
+    const units    = rows.reduce((s, r) => s + r.units, 0);
+    const one      = rows.length === 1;
+    const notes    = rows.filter((r) => r.note).map((r) => (one ? r.note! : `${r.item}: ${r.note}`)).join("; ");
+    const summary  = rows.map((r) => `${r.units} × ${r.item}`).join(", ");
+    const title    = one
+      ? `${rows[0].units} × ${rows[0].item} returned to ${siteName}${from}`
+      : `${units} units (${rows.length} items) returned to ${siteName}${from}`;
+
+    await logActivity({
+      type:       "INVENTORY_EQUIPMENT_RETURNED",
+      title:      `Returned: ${summary} to ${siteName}${from}`.slice(0, 300),
+      details:    `Brought back by ${returnedBy}. Received by ${actorEmail}.${notes ? ` Note: ${notes}.` : ""}${rows.every((r) => r.settled) ? " Fully accounted for." : ""}`,
+      actorEmail,
+      entityType: "INVENTORY_ITEM",
+      entityId:   one ? rows[0].issueId : null,
+    });
+    await notify({
+      type:       "ITEM_RETURNED",
+      title,
+      body:       `${one ? "" : `${summary}. `}Brought back by ${returnedBy}.${notes ? ` Note: ${notes}` : ""}`,
+      link:       `/store/sites/${warehouseId}/issues`,
+      actorEmail,
+      siteIds:    [warehouseId],
+      details: {
+        items: rows.map((r) => ({ name: r.item, qty: `${r.units} ${r.unit} · ${r.conditions.map((c) => COND_LABEL[c]).join(", ")}` })),
+        rows: [
+          ["Returned to", siteName],
+          ["Coming back from", places.join(", ") || null],
+          ["Brought back by", returnedBy],
+          ["Note", notes || null],
+        ],
+        actorLabel: "Received by",
+      },
+    });
+  }
 }

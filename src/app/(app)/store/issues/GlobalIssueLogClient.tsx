@@ -3,8 +3,11 @@
 import Breadcrumbs from "@/components/Breadcrumbs";
 import Link from "next/link";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import BulkReturnDialog from "@/components/BulkReturnDialog";
+import { closeLabel } from "@/lib/issue-labels";
 import { useThemeMode } from "@/context/ThemeContext";
-import { ChevronDown, ChevronUp, Download } from "lucide-react";
+import { ChevronDown, ChevronUp, Download, Undo2 } from "lucide-react";
 import { typeLabel } from "@/lib/item-types";
 
 type IssueItem = {
@@ -12,6 +15,10 @@ type IssueItem = {
   quantityTaken:    number;
   expectedReturnAt: Date | null;
   returnedAt:       Date | null;
+  returnedBy:       string | null;
+  quantityUsed:     number | null;
+  quantityReturned: number;
+  destinationName:  string | null;
   status:           "OPEN" | "RETURNED";
   inventoryItem: {
     id:       string;
@@ -23,19 +30,29 @@ type IssueItem = {
   inventorySite: { id: string; name: string };
   lines: {
     id:            string;
+    usedAt:        Date | null;
+    returnedAt:    Date | null;
     assetInstance: { id: string; entityCode: string; condition: string };
   }[];
 };
+
+// Units still out that can come back (not installed, not already returned).
+function outstanding(i: IssueItem) {
+  if (i.lines.length) return i.lines.filter((l) => !l.usedAt && !l.returnedAt).length;
+  return Math.max(0, i.quantityTaken - (i.quantityUsed ?? 0) - i.quantityReturned);
+}
 
 type Trip = {
   groupId:        string;
   takenBy:        string;
   takenByContact: string | null;
   authorizedBy:   string | null;
+  approval?:      "PENDING" | "APPROVED" | "QUERIED" | null;
   purpose:        string;
   takenAt:        Date;
   siteName:       string;
   siteId:         string;
+  canEdit:        boolean;
   status:         string;
   items:          IssueItem[];
 };
@@ -49,7 +66,8 @@ function conditionBadge(c: string, dark: boolean) {
   return `${base} ${dark ? "bg-slate-500/20 text-slate-400" : "bg-slate-50 text-slate-600"}`;
 }
 
-function TripCard({ dark, trip, canEdit }: { dark: boolean; trip: Trip; canEdit: boolean }) {
+function TripCard({ dark, trip, onReturnAll }: { dark: boolean; trip: Trip; onReturnAll: (t: Trip) => void }) {
+  const canEdit = trip.canEdit;
   const [expanded,    setExpanded]    = useState(false);
   const [downloading, setDownloading] = useState(false);
 
@@ -117,6 +135,17 @@ function TripCard({ dark, trip, canEdit }: { dark: boolean; trip: Trip; canEdit:
             }`}>
               {tripStatus}
             </span>
+            {trip.approval && (
+              <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                trip.approval === "APPROVED"
+                  ? dark ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : trip.approval === "QUERIED"
+                  ? dark ? "border-red-500/30 bg-red-500/10 text-red-300"             : "border-red-200 bg-red-50 text-red-700"
+                  : dark ? "border-amber-500/30 bg-amber-500/10 text-amber-300"       : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}>
+                {trip.approval === "APPROVED" ? "✓ APPROVED" : trip.approval === "QUERIED" ? "QUERIED" : "AWAITING APPROVAL"}
+              </span>
+            )}
           </div>
           <div className={`mt-1 text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
             {trip.items.length} item type{trip.items.length !== 1 ? "s" : ""} · {totalUnits} unit{totalUnits !== 1 ? "s" : ""} · {new Date(trip.takenAt).toLocaleString()} · {trip.purpose}
@@ -124,6 +153,14 @@ function TripCard({ dark, trip, canEdit }: { dark: boolean; trip: Trip; canEdit:
         </div>
 
         <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          {canEdit && trip.items.some((i) => outstanding(i) > 0) && (
+            <button type="button" onClick={() => onReturnAll(trip)} title="Return items on this waybill"
+              className={dark
+                ? "inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                : "inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"}>
+              <Undo2 size={13} /> Return items
+            </button>
+          )}
           <button onClick={handleDownload} disabled={downloading} title="Download Waybill"
             className={dark
               ? "rounded-lg border border-white/10 bg-white/5 p-2 text-slate-400 hover:text-slate-200 disabled:opacity-40"
@@ -182,12 +219,15 @@ function TripCard({ dark, trip, canEdit }: { dark: boolean; trip: Trip; canEdit:
 
                   <div className={`mt-1 text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
                     Qty: {item.quantityTaken}{item.inventoryItem.unit ? ` ${item.inventoryItem.unit}` : ""}
+                    {item.quantityUsed != null && ` · used ${item.quantityUsed}`}
+                    {item.quantityReturned > 0 && ` · returned ${item.quantityReturned}`}
+                    {item.destinationName && ` · to ${item.destinationName}`}
                     {isReturnable ? " · Returnable" : " · Non-returnable"}
-                    {item.returnedAt && ` · Returned ${new Date(item.returnedAt).toLocaleDateString()}`}
+                    {closeLabel(item)}
                   </div>
                 </div>
 
-                {canEdit && !isReturned && isReturnable && (
+                {canEdit && outstanding(item) > 0 && (
                   <Link
                     href={`/store/sites/${trip.siteId}/issues/${item.id}/return`}
                     className={dark
@@ -195,10 +235,10 @@ function TripCard({ dark, trip, canEdit }: { dark: boolean; trip: Trip; canEdit:
                       : "shrink-0 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                     }
                   >
-                    Return
+                    {isReturnable && !isReturned ? "Return" : "Return unused"}
                   </Link>
                 )}
-                {isReturned && (
+                {isReturned && !(canEdit && outstanding(item) > 0) && (
                   <span className={dark ? "shrink-0 text-xs font-semibold text-emerald-400" : "shrink-0 text-xs font-semibold text-emerald-700"}>
                     ✓ Closed
                   </span>
@@ -231,6 +271,9 @@ export default function GlobalIssueLogClient({
 }) {
   const { mode } = useThemeMode();
   const dark     = mode === "dark";
+  const router   = useRouter();
+  const [bulkTrip, setBulkTrip] = useState<Trip | null>(null);
+  const [notice,   setNotice]   = useState<string | null>(null);
 
   return (
     <div className={dark
@@ -339,6 +382,11 @@ export default function GlobalIssueLogClient({
         </div>
 
         <div className="mt-5 space-y-3">
+          {notice && (
+            <div className={dark
+              ? "rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300"
+              : "rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"}>{notice}</div>
+          )}
           <div className={dark ? "text-sm font-semibold text-slate-400" : "text-sm font-semibold text-[#8b857c]"}>
             {trips.length} trip{trips.length !== 1 ? "s" : ""} shown
           </div>
@@ -354,11 +402,20 @@ export default function GlobalIssueLogClient({
               key={trip.groupId}
               dark={dark}
               trip={trip}
-              canEdit={canEdit}
+              onReturnAll={(t) => { setNotice(null); setBulkTrip(t); }}
             />
           ))}
         </div>
       </div>
+
+      {bulkTrip && (
+        <BulkReturnDialog dark={dark}
+          issueIds={bulkTrip.items.filter((i) => outstanding(i) > 0).map((i) => i.id)}
+          title="Return items on this waybill"
+          subtitle={`${bulkTrip.siteName} · taken by ${bulkTrip.takenBy} · ${new Date(bulkTrip.takenAt).toLocaleString()} · ${bulkTrip.purpose}`}
+          onClose={() => setBulkTrip(null)}
+          onDone={(msg) => { setBulkTrip(null); setNotice(msg); router.refresh(); }} />
+      )}
     </div>
   );
 }

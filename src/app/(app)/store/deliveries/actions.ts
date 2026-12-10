@@ -5,8 +5,10 @@ import { prisma }            from "@/lib/prisma";
 import { getCurrentProfile } from "@/lib/auth";
 import { logActivity }       from "@/lib/activity";
 import { notify }            from "@/lib/notifications";
+import type { EquipmentCondition } from "@prisma/client";
 import {
-  loadIssueForReturn, receiveReturn, recordReturnEffects, returnableLines, isTracked, defaultReturnCondition,
+  loadIssueForReturn, receiveReturnsBatch, recordReturnsBatchEffects, returnableLines, isTracked, defaultReturnCondition,
+  outstandingQty, CONDITIONS, KEPT_AT_SITE, type ReceiveInput, type ReturnDone,
 } from "@/lib/returns";
 
 export type ConfirmItem = {
@@ -15,19 +17,26 @@ export type ConfirmItem = {
   usedLineIds?: string[];   // tracked items: which units were installed
 };
 
+// Items taken out of the confirm window because they are coming back instead of being delivered.
+export type ConfirmReturn = { id: string; condition?: string };
+
 // Master admins confirm what was delivered and how much was actually used.
 // Whatever wasn't used is "awaiting return" — or goes straight back into stock if it came back already.
+// Items marked "Return" go straight back into stock instead. One Delivered + one Returned alert per place.
 export async function confirmDeliveries(
   items: ConfirmItem[],
   note: string,
   backNow = false,
   returnedBy = "",
+  returns: ConfirmReturn[] = [],
 ): Promise<{ ok: boolean; message: string }> {
   const me = await getCurrentProfile();
   if (!me?.isMasterAdmin) return { ok: false, message: "Only a master admin can confirm deliveries." };
 
-  const list = (Array.isArray(items) ? items : []).filter((x) => x && typeof x.id === "string").slice(0, 500);
-  if (!list.length) return { ok: false, message: "Select at least one item." };
+  const back = (Array.isArray(returns) ? returns : []).filter((x) => x && typeof x.id === "string").slice(0, 500);
+  const backIds = new Set(back.map((b) => b.id));
+  const list = (Array.isArray(items) ? items : []).filter((x) => x && typeof x.id === "string" && !backIds.has(x.id)).slice(0, 500);
+  if (!list.length && !back.length) return { ok: false, message: "Select at least one item." };
   const cleanNote = String(note ?? "").trim().slice(0, 500) || null;
 
   // Load and validate everything first, so nothing is half-saved.
@@ -51,15 +60,34 @@ export async function confirmDeliveries(
       plans.push({ issue, used, usedLineIds: [] });
     }
   }
-  if (!plans.length) return { ok: false, message: "Those items are already confirmed (or were removed)." };
+
+  // Items coming back instead of being delivered: everything still out goes back into stock.
+  const backBy = returnedBy.trim();
+  const returnInputs: ReceiveInput[] = [];
+  for (const b of back) {
+    const issue = await loadIssueForReturn(b.id);
+    if (!issue || issue.deliveryStatus !== "PENDING" || outstandingQty(issue) < 1) continue;
+    const def  = defaultReturnCondition(issue);
+    const cond = (CONDITIONS as string[]).includes(String(b.condition)) ? (b.condition as EquipmentCondition) : def;
+    returnInputs.push(isTracked(issue)
+      ? { issueId: issue.id, returnedBy: backBy || issue.takenBy, note: cleanNote,
+          units: returnableLines(issue).map((l) => ({ lineId: l.id, condition: cond === def ? l.assetInstance.condition : cond })) }
+      : { issueId: issue.id, returnedBy: backBy || issue.takenBy, note: cleanNote, quantity: outstandingQty(issue), condition: cond });
+  }
+  if (!plans.length && !returnInputs.length) return { ok: false, message: "Those items are already confirmed (or were removed)." };
 
   const now = new Date();
   let confirmed = 0;
   for (const p of plans) {
+    // A returnable item used up completely at the destination is closed: nothing will come back.
+    const keptAtSite = p.issue.status === "OPEN" && p.used + p.issue.quantityReturned >= p.issue.quantityTaken;
     // Only rows that are still PENDING change, so two people confirming at once can't double-count.
     const { count } = await prisma.warehouseIssue.updateMany({
       where: { id: p.issue.id, deliveryStatus: "PENDING" },
-      data:  { deliveryStatus: "DELIVERED", deliveredAt: now, deliveredBy: me.email, deliveryNote: cleanNote, quantityUsed: p.used },
+      data:  {
+        deliveryStatus: "DELIVERED", deliveredAt: now, deliveredBy: me.email, deliveryNote: cleanNote, quantityUsed: p.used,
+        ...(keptAtSite ? { status: "RETURNED", returnedAt: now, returnedBy: p.issue.quantityReturned > 0 ? "Used at site + returned" : KEPT_AT_SITE } : {}),
+      },
     });
     if (!count) continue;
     confirmed++;
@@ -69,21 +97,33 @@ export async function confirmDeliveries(
   }
 
   // Leftovers brought back with the engineer: straight back into stock (same condition as issued).
-  let backUnits = 0;
-  const backFailures: string[] = [];
   if (backNow) {
     for (const p of plans) {
       const fresh = await loadIssueForReturn(p.issue.id);
       if (!fresh || fresh.deliveryStatus !== "DELIVERED") continue;
-      const input = isTracked(fresh)
-        ? { issueId: fresh.id, returnedBy: returnedBy.trim() || fresh.takenBy, note: cleanNote, units: returnableLines(fresh).map((l) => ({ lineId: l.id, condition: l.assetInstance.condition })) }
-        : { issueId: fresh.id, returnedBy: returnedBy.trim() || fresh.takenBy, note: cleanNote, quantity: fresh.quantityTaken - (fresh.quantityUsed ?? 0) - fresh.quantityReturned, condition: defaultReturnCondition(fresh) };
+      const input: ReceiveInput = isTracked(fresh)
+        ? { issueId: fresh.id, returnedBy: backBy || fresh.takenBy, note: cleanNote, units: returnableLines(fresh).map((l) => ({ lineId: l.id, condition: l.assetInstance.condition })) }
+        : { issueId: fresh.id, returnedBy: backBy || fresh.takenBy, note: cleanNote, quantity: fresh.quantityTaken - (fresh.quantityUsed ?? 0) - fresh.quantityReturned, condition: defaultReturnCondition(fresh) };
       if ((input.units?.length ?? input.quantity ?? 0) < 1) continue;
-      const r = await receiveReturn(input, me.email);
-      if (r.ok) { backUnits += r.units; await recordReturnEffects(r, input, me.email, fresh.inventorySiteId); }
-      else backFailures.push(`${fresh.inventoryItem.name}: ${r.message}`);
+      returnInputs.push(input);
     }
   }
+
+  let backUnits = 0;
+  let backFailures: string[] = [];
+  let returnedNow: ReturnDone[] = [];
+  if (returnInputs.length) {
+    const r = await receiveReturnsBatch(returnInputs, me.email);
+    returnedNow  = r.done;
+    backFailures = r.failed;
+    backUnits    = r.done.reduce((s, x) => s + x.units, 0);
+    const by = backBy || [...new Set(returnInputs.map((i) => i.returnedBy))].join(", ");
+    if (r.done.length) await recordReturnsBatchEffects(r.done, by, me.email);
+  }
+  const returnedInstead = returnedNow.filter((r) => backIds.has(r.issueId));
+  const unitsInstead    = returnedInstead.reduce((s, r) => s + r.units, 0);
+  const leftoversBack   = backUnits - unitsInstead;
+
 
   // One activity entry + one notification per destination.
   const byDest = new Map<string, Plan[]>();
@@ -132,16 +172,20 @@ export async function confirmDeliveries(
 
   revalidatePath("/store/deliveries");
   revalidatePath("/store/returns");
-  for (const p of plans) {
-    revalidatePath(`/store/sites/${p.issue.inventorySiteId}/issues`);
-    if (p.issue.destinationSiteId) revalidatePath(`/sites/${p.issue.destinationSiteId}/store`);
+  revalidatePath("/store/checkouts");
+  revalidatePath("/store/issues");
+  for (const w of new Set([...plans.map((p) => p.issue.inventorySiteId), ...returnedNow.map((r) => r.warehouseId)])) {
+    revalidatePath(`/store/sites/${w}/issues`);
+    revalidatePath(`/store/sites/${w}`);
   }
+  revalidatePath("/sites/[id]/store", "page");
 
-  const awaiting = plans.reduce((s, p) => s + Math.max(0, p.issue.quantityTaken - p.issue.quantityReturned - p.used), 0) - backUnits;
+  const awaiting = plans.reduce((s, p) => s + Math.max(0, p.issue.quantityTaken - p.issue.quantityReturned - p.used), 0) - leftoversBack;
   return {
     ok: backFailures.length === 0,
-    message: `${confirmed} item${confirmed === 1 ? "" : "s"} confirmed delivered.`
-      + (backUnits ? ` ${backUnits} unused unit${backUnits === 1 ? "" : "s"} put back in stock.` : "")
+    message: (confirmed ? `${confirmed} item${confirmed === 1 ? "" : "s"} confirmed delivered.` : "")
+      + (returnedInstead.length ? ` ${returnedInstead.length} item${returnedInstead.length === 1 ? "" : "s"} (${unitsInstead} unit${unitsInstead === 1 ? "" : "s"}) returned to stock instead.` : "")
+      + (leftoversBack ? ` ${leftoversBack} unused unit${leftoversBack === 1 ? "" : "s"} put back in stock.` : "")
       + (awaiting > 0 ? ` ${awaiting} unused unit${awaiting === 1 ? " is" : "s are"} awaiting return.` : "")
       + (backFailures.length ? ` Could not put back: ${backFailures.join("; ")}` : ""),
   };

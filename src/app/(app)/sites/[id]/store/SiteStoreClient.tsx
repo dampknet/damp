@@ -3,6 +3,8 @@
 import Breadcrumbs from "@/components/Breadcrumbs";
 import Link from "next/link";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
+import BulkReturnDialog from "@/components/BulkReturnDialog";
 import { Clock, CheckCircle2, Package, Undo2 } from "lucide-react";
 import { useThemeMode } from "@/context/ThemeContext";
 import DeliveriesTable from "@/components/DeliveriesTable";
@@ -20,6 +22,13 @@ export default function SiteStoreClient({
   const { mode } = useThemeMode();
   const dark     = mode === "dark";
   const [tab, setTab] = useState<"pending" | "delivered">(pending.length || !delivered.length ? "pending" : "delivered");
+  const router = useRouter();
+  const [returning, setReturning] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Everything at this site that can still go back: on the way (pending) or delivered but not used.
+  const returnIds = [...pending, ...delivered]
+    .filter((r) => (r.status === "PENDING" ? r.stillOut > 0 : r.awaitingReturn > 0))
+    .map((r) => r.id);
 
   const card  = dark ? "rounded-3xl border border-white/10 bg-white/5 backdrop-blur-xl" : "rounded-3xl border border-[#e0dbd2] bg-white shadow-sm";
   const muted = dark ? "text-slate-500" : "text-[#8b857c]";
@@ -53,7 +62,20 @@ export default function SiteStoreClient({
           <div className={dark ? "mb-2 text-[11px] font-bold uppercase tracking-[0.18em] text-[#f97316]" : "mb-2 text-[11px] font-bold uppercase tracking-[0.18em] text-[#c8611a]"}>
             Site store
           </div>
-          <h1 className={`text-3xl font-semibold tracking-tight ${txt}`}>{site.name}</h1>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <h1 className={`text-3xl font-semibold tracking-tight ${txt}`}>{site.name}</h1>
+            {canReceive && returnIds.length > 0 && (
+              <button type="button" onClick={() => { setNotice(null); setReturning(true); }}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700">
+                <Undo2 size={15} /> Return to store
+              </button>
+            )}
+          </div>
+          {notice && (
+            <div className={dark
+              ? "mt-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-300"
+              : "mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-700"}>{notice}</div>
+          )}
           <p className={`mt-2 text-sm ${muted}`}>
             Items issued from the warehouses to this site. They stay <b>Pending</b> until a master admin confirms the engineers delivered them.
           </p>
@@ -91,6 +113,14 @@ export default function SiteStoreClient({
           )}
         </div>
       </div>
+
+      {returning && (
+        <BulkReturnDialog dark={dark} issueIds={returnIds}
+          title={`Return items from ${site.name}`}
+          subtitle="Tick what is coming back. Each item goes back into the warehouse it was issued from."
+          onClose={() => setReturning(false)}
+          onDone={(msg) => { setReturning(false); setNotice(msg); router.refresh(); }} />
+      )}
     </div>
   );
 }

@@ -29,7 +29,7 @@ const PATH_PATTERNS = [
   /%2e%2e/i,
 ];
 
-// Paths DAMP never serves; only bots probing for PHP, WordPress or leaked config ask for them.
+// Paths KIMS never serves; only bots probing for PHP, WordPress or leaked config ask for them.
 const SCANNER_PATTERNS = [
   /\.(php\d?|phtml|asp|aspx|jsp|cgi)$/i,
   /^\/(wp-|wordpress|xmlrpc|phpmyadmin|pma|cgi-bin|vendor\/phpunit)/i,

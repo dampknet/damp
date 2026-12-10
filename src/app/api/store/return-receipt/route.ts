@@ -44,61 +44,70 @@ export async function GET(req: Request) {
     if (!profile) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const { searchParams } = new URL(req.url);
-    const issueId = searchParams.get("issueId");
-    if (!issueId) return NextResponse.json({ error: "issueId required" }, { status: 400 });
+    const issueId   = searchParams.get("issueId");
+    const returnIds = (searchParams.get("returnIds") ?? "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 300);
+    if (!issueId && !returnIds.length) return NextResponse.json({ error: "issueId or returnIds required" }, { status: 400 });
+    const W = storeFilter(accessOf(profile)); // only warehouses this user may see
 
-    const issue = await prisma.warehouseIssue.findFirst({
-      where:  { id: issueId, inventorySiteId: storeFilter(accessOf(profile)) }, // only warehouses this user may see
-      select: {
-        id:            true,
-        takenBy:       true,
-        returnedBy:    true,
-        returnedAt:    true,
-        returnNote:    true,
-        takenAt:       true,
-        status:        true,
-        inventoryItem: { select: { name: true, itemCode: true } },
-        inventorySite: { select: { name: true } },
-        lines: {
-          select: {
-            assetInstance: { select: { entityCode: true, condition: true } },
-          },
+    type RowData = { item: string; code: string; condition: string; notes: string };
+    let info: { returnedBy: string; date: Date; takenBy: string; site: string; note: string | null };
+    let rowsData: RowData[];
+
+    if (returnIds.length) {
+      // One receipt for a bulk return (everything received in one go).
+      const rets = await prisma.issueReturn.findMany({
+        where:   { id: { in: returnIds }, warehouseIssue: { inventorySiteId: W } },
+        orderBy: { receivedAt: "asc" },
+        select: {
+          quantity: true, condition: true, entityCodes: true, returnedBy: true, note: true, receivedAt: true,
+          warehouseIssue: { select: { takenBy: true, destinationName: true, inventorySite: { select: { name: true } }, inventoryItem: { select: { name: true, itemCode: true, unit: true } } } },
         },
-      },
-    });
-
-    if (!issue) return NextResponse.json({ error: "Issue not found" }, { status: 404 });
+      });
+      if (!rets.length) return NextResponse.json({ error: "Return not found" }, { status: 404 });
+      const places = [...new Set(rets.map((r) => r.warehouseIssue.destinationName).filter(Boolean))].join(", ");
+      info = {
+        returnedBy: rets[0].returnedBy,
+        date:       rets[0].receivedAt,
+        takenBy:    [...new Set(rets.map((r) => r.warehouseIssue.takenBy))].join(", "),
+        site:       [...new Set(rets.map((r) => r.warehouseIssue.inventorySite.name))].join(", ") + (places ? ` (from ${places})` : ""),
+        note:       null,
+      };
+      rowsData = rets.flatMap((r) => r.entityCodes.length
+        ? r.entityCodes.map((code) => ({ item: r.warehouseIssue.inventoryItem.name, code, condition: r.condition, notes: r.note ?? "" }))
+        : [{ item: r.warehouseIssue.inventoryItem.name, code: r.warehouseIssue.inventoryItem.itemCode ?? "", condition: r.condition,
+             notes: `Qty ${r.quantity} ${r.warehouseIssue.inventoryItem.unit || "pcs"}${r.note ? ` · ${r.note}` : ""}` }]);
+    } else {
+      const issue = await prisma.warehouseIssue.findFirst({
+        where:  { id: issueId!, inventorySiteId: W },
+        select: {
+          takenBy: true, returnedBy: true, returnedAt: true, returnNote: true,
+          inventoryItem: { select: { name: true, itemCode: true } },
+          inventorySite: { select: { name: true } },
+          lines: { select: { assetInstance: { select: { entityCode: true, condition: true } } } },
+        },
+      });
+      if (!issue) return NextResponse.json({ error: "Issue not found" }, { status: 404 });
+      info = { returnedBy: issue.returnedBy ?? "", date: issue.returnedAt ?? new Date(), takenBy: issue.takenBy, site: issue.inventorySite.name, note: issue.returnNote };
+      rowsData = issue.lines.length
+        ? issue.lines.map((l) => ({ item: issue.inventoryItem.name, code: l.assetInstance.entityCode, condition: l.assetInstance.condition, notes: "" }))
+        : [{ item: issue.inventoryItem.name, code: issue.inventoryItem.itemCode ?? "", condition: "", notes: "" }];
+    }
 
     const logo = getLogo();
-    const returnDate = issue.returnedAt
-      ? new Date(issue.returnedAt).toLocaleDateString("en-GB")
-      : new Date().toLocaleDateString("en-GB");
+    const returnDate = new Date(info.date).toLocaleDateString("en-GB");
 
-    // Build item rows
     const COL = [500, 2500, 2000, 1500, 2860];
-    const itemRows = issue.lines.length > 0
-      ? issue.lines.map((line, i) =>
-          new TableRow({
-            height: { value: 440, rule: HeightRule.ATLEAST },
-            children: [
-              mkCell(String(i + 1), { width: COL[0] }),
-              mkCell(issue.inventoryItem.name, { width: COL[1] }),
-              mkCell(line.assetInstance.entityCode, { width: COL[2] }),
-              mkCell(line.assetInstance.condition, { width: COL[3] }),
-              mkCell("", { width: COL[4] }),
-            ],
-          })
-        )
-      : [new TableRow({
-          height: { value: 440, rule: HeightRule.ATLEAST },
-          children: [
-            mkCell("1", { width: COL[0] }),
-            mkCell(issue.inventoryItem.name, { width: COL[1] }),
-            mkCell(issue.inventoryItem.itemCode ?? "", { width: COL[2] }),
-            mkCell("", { width: COL[3] }),
-            mkCell("", { width: COL[4] }),
-          ],
-        })];
+    const itemRows = rowsData.map((r, i) =>
+      new TableRow({
+        height: { value: 440, rule: HeightRule.ATLEAST },
+        children: [
+          mkCell(String(i + 1), { width: COL[0] }),
+          mkCell(r.item,        { width: COL[1] }),
+          mkCell(r.code,        { width: COL[2] }),
+          mkCell(r.condition,   { width: COL[3] }),
+          mkCell(r.notes,       { width: COL[4] }),
+        ],
+      }));
 
     // Pad to minimum 8 rows
     while (itemRows.length < 8) {
@@ -130,12 +139,12 @@ export async function GET(req: Request) {
             width: { size: 9360, type: WidthType.DXA },
             columnWidths: [2400, 6960],
             rows: [
-              new TableRow({ children: [mkCell("RETURNED BY", { width: 2400, bold: true }), mkCell(issue.returnedBy ?? "", { width: 6960 })] }),
+              new TableRow({ children: [mkCell("RETURNED BY", { width: 2400, bold: true }), mkCell(info.returnedBy, { width: 6960 })] }),
               new TableRow({ children: [mkCell("RETURN DATE", { width: 2400, bold: true }), mkCell(returnDate, { width: 6960 })] }),
-              new TableRow({ children: [mkCell("ORIGINALLY TAKEN BY", { width: 2400, bold: true }), mkCell(issue.takenBy, { width: 6960 })] }),
-              new TableRow({ children: [mkCell("SITE", { width: 2400, bold: true }), mkCell(issue.inventorySite.name, { width: 6960 })] }),
-              ...(issue.returnNote ? [
-                new TableRow({ children: [mkCell("NOTE", { width: 2400, bold: true }), mkCell(issue.returnNote, { width: 6960 })] }),
+              new TableRow({ children: [mkCell("ORIGINALLY TAKEN BY", { width: 2400, bold: true }), mkCell(info.takenBy, { width: 6960 })] }),
+              new TableRow({ children: [mkCell("SITE", { width: 2400, bold: true }), mkCell(info.site, { width: 6960 })] }),
+              ...(info.note ? [
+                new TableRow({ children: [mkCell("NOTE", { width: 2400, bold: true }), mkCell(info.note, { width: 6960 })] }),
               ] : []),
             ],
           }),
@@ -172,14 +181,14 @@ export async function GET(req: Request) {
           new Paragraph({ children: [new TextRun({ text: "" })] }),
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            children: [new TextRun({ text: `— Generated by DAMP on ${new Date().toLocaleString("en-GB")} —`, size: 16, font: "Arial", color: "999999" })],
+            children: [new TextRun({ text: `— Generated by KIMS on ${new Date().toLocaleString("en-GB")} —`, size: 16, font: "Arial", color: "999999" })],
           }),
         ],
       }],
     });
 
     const buffer   = await Packer.toBuffer(doc);
-    const filename = `return-receipt-${issue.takenBy.split(" ")[0]}-${returnDate.replace(/\//g, "-")}.docx`;
+    const filename = `return-receipt-${info.takenBy.split(/[ ,]/)[0]}-${returnDate.replace(/\//g, "-")}.docx`;
 
     return new NextResponse(new Uint8Array(buffer), {
       headers: {

@@ -14,6 +14,7 @@ export type DeliveryRow = {
   awaitingReturn:  number;          // reported unused but not yet received back
   unit:            string | null;
   tracked:         boolean;
+  defaultCondition: string;         // condition to return in: as it left the store
   openUnits:       { lineId: string; entityCode: string }[];   // tracked units not returned/installed yet
   warehouseId:     string;
   warehouseName:   string;
@@ -37,10 +38,10 @@ export async function getDeliveries(where: Prisma.WarehouseIssueWhereInput, take
     take,
     select: {
       id: true, groupId: true, quantityTaken: true, quantityUsed: true, quantityReturned: true,
-      takenBy: true, purpose: true, takenAt: true,
+      takenBy: true, purpose: true, takenAt: true, conditionAtIssue: true,
       destinationSiteId: true, destinationName: true, deliveryStatus: true,
       deliveredAt: true, deliveredBy: true, deliveryNote: true,
-      inventoryItem: { select: { name: true, itemCode: true, unit: true } },
+      inventoryItem: { select: { name: true, itemCode: true, unit: true, condition: true } },
       inventorySite: { select: { id: true, name: true } },
       lines:         { select: { id: true, usedAt: true, returnedAt: true, assetInstance: { select: { entityCode: true } } } },
     },
@@ -66,6 +67,7 @@ export async function getDeliveries(where: Prisma.WarehouseIssueWhereInput, take
       awaitingReturn:   awaiting,
       unit:             r.inventoryItem.unit,
       tracked,
+      defaultCondition: ["NEW", "UNUSED", "USED", "FAULTY"].includes(String(r.conditionAtIssue)) ? String(r.conditionAtIssue) : r.inventoryItem.condition,
       openUnits:        r.lines.filter((l) => !l.usedAt && !l.returnedAt).map((l) => ({ lineId: l.id, entityCode: l.assetInstance.entityCode })),
       warehouseId:      r.inventorySite.id,
       warehouseName:    r.inventorySite.name,

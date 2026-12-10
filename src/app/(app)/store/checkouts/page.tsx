@@ -30,6 +30,7 @@ export default async function GlobalCheckedOutEquipmentPage({
           { takenByContact:{ contains: q, mode: "insensitive" } },
           { authorizedBy:  { contains: q, mode: "insensitive" } },
           { inventorySite: { name: { contains: q, mode: "insensitive" } } },
+          { destinationName: { contains: q, mode: "insensitive" } },
           { inventoryItem: { name: { contains: q, mode: "insensitive" } } },
           { inventoryItem: { itemCode: { contains: q, mode: "insensitive" } } },
           {
@@ -51,7 +52,7 @@ export default async function GlobalCheckedOutEquipmentPage({
       authorizedBy:     true,
       purpose:          true,
       takenAt:          true,
-      expectedReturnAt: true,
+      destinationName:  true,
       inventoryItem: {
         select: {
           id:       true,
@@ -75,44 +76,42 @@ export default async function GlobalCheckedOutEquipmentPage({
 
   const items = rawItems.map((row) => ({
     id:               row.id,
-    takenBy:          row.takenBy,
-    takenByContact:   row.takenByContact,
-    authorizedBy:     row.authorizedBy,
+    requesterName:    row.takenBy,
+    requesterContact: row.takenByContact,
+    authorizedBy:     row.authorizedBy ?? "",
     purpose:          row.purpose,
-    takenAt:          row.takenAt,
-    expectedReturnAt: row.expectedReturnAt,
+    issuedAt:         row.takenAt,
+    destination:      row.destinationName,
     quantityTaken:    row.quantityTaken,
-    entityCodePreview:
-      row.lines.length > 0
-        ? row.lines.map((l) => l.assetInstance.entityCode).join(", ")
-        : "N/A",
     inventoryItem: {
-      name:     row.inventoryItem.name,
-      itemType: typeLabel(row.inventoryItem),
-      itemCode: row.inventoryItem.itemCode,
-      unit:     row.inventoryItem.unit,
+      name:              row.inventoryItem.name,
+      itemType:          typeLabel(row.inventoryItem),
+      itemCode:          row.inventoryItem.itemCode,
+      unit:              row.inventoryItem.unit,
+      entityCodePreview: row.lines.length > 0 ? row.lines.map((l) => l.assetInstance.entityCode).join(", ") : "N/A",
     },
     inventorySite: row.inventorySite,
   }));
 
   const exportRows = items.map((row, index) => ({
     No:                index + 1,
-    Site:              row.inventorySite.name,
+    Warehouse:         row.inventorySite.name,
+    Destination:       row.destination ?? "",
     Item:              row.inventoryItem.name,
     "Item Code":       row.inventoryItem.itemCode ?? "",
-    "Entity Codes":    row.entityCodePreview,
-    "Type":            typeLabel(row.inventoryItem),
+    "Entity Codes":    row.inventoryItem.entityCodePreview,
+    "Type":            row.inventoryItem.itemType,
     Quantity:          `${row.quantityTaken}${row.inventoryItem.unit ? ` ${row.inventoryItem.unit}` : ""}`,
-    "Taken By":        row.takenBy,
-    Contact:           row.takenByContact ?? "",
-    "Authorized By":   row.authorizedBy ?? "",
-    "Issued At":       row.takenAt.toISOString(),
-    "Expected Return": row.expectedReturnAt?.toISOString() ?? "",
+    "Taken By":        row.requesterName,
+    Contact:           row.requesterContact ?? "",
+    "Authorized By":   row.authorizedBy,
+    "Issued At":       row.issuedAt.toLocaleString("en-GB", { timeZone: "Africa/Accra" }),
   }));
 
   const exportCols = [
     { key: "No",              label: "No"            },
-    { key: "Site",            label: "Site"          },
+    { key: "Warehouse",       label: "Warehouse"     },
+    { key: "Destination",     label: "Destination"   },
     { key: "Item",            label: "Item"          },
     { key: "Item Code",       label: "Item Code"     },
     { key: "Entity Codes",    label: "Entity Codes"  },
@@ -122,14 +121,13 @@ export default async function GlobalCheckedOutEquipmentPage({
     { key: "Contact",         label: "Contact"       },
     { key: "Authorized By",   label: "Authorized By" },
     { key: "Issued At",       label: "Issued At"     },
-    { key: "Expected Return", label: "Expected Return"},
   ];
 
   return (
     <CheckedOutEquipmentClient
       role={role}
       q={q}
-      items={items as any}
+      items={items}
       exportRows={exportRows}
       exportCols={exportCols}
     />

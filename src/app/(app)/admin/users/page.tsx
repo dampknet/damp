@@ -30,6 +30,10 @@ export default async function AdminUsersPage() {
       storeAccess:        true,
       allStores:          true,
       storeAccessList:    { select: { inventorySiteId: true, level: true } },
+      canAuthorize:       true,
+      authorizeAll:       true,
+      isLogisticsOfficer: true,
+      authorizeList:      { select: { inventorySiteId: true } },
     },
   });
   const warehouses = await prisma.inventorySite.findMany({ where: { isDeleted: false }, orderBy: { name: "asc" }, select: { id: true, name: true } });
@@ -37,8 +41,13 @@ export default async function AdminUsersPage() {
 
   return (
     <UsersTable
-      users={users.map(({ passwordHash, storeAccessList, ...u }) => ({
+      users={users.map(({ passwordHash, storeAccessList, authorizeList, ...u }) => ({
         ...u,
+        authorizeSites: authorizeList.map((a) => a.inventorySiteId).filter((id) => whName.has(id)),
+        approvalSummary: [
+          u.isLogisticsOfficer ? "Logistics officer" : null,
+          u.canAuthorize ? `Authorizer: ${u.authorizeAll ? "all warehouses" : authorizeList.map((a) => whName.get(a.inventorySiteId)).filter(Boolean).join(", ")}` : null,
+        ].filter(Boolean).join(" · "),
         stores:        storeAccessList.filter((a) => whName.has(a.inventorySiteId)).map((a) => ({ id: a.inventorySiteId, level: a.level })),
         accessSummary: describeAccess(u, storeAccessList.filter((a) => whName.has(a.inventorySiteId)).map((a) => ({ name: whName.get(a.inventorySiteId)!, level: a.level }))),
         hasLocalPassword: !!passwordHash,

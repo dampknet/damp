@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { queueAlertEmails, type AlertDetails } from "@/lib/alert-email";
+import { faultyCount } from "@/lib/conditions-db";
 
 export type NotificationType =
   | "ITEM_ISSUED"
@@ -61,7 +62,7 @@ export async function notifyStockLevels(
 
     for (const item of items) {
       const taken  = changes.find((c) => c.itemId === item.id)?.taken ?? 0;
-      const after  = item.quantity;
+      const after  = item.quantity - (await faultyCount(prisma, item.id));   // usable stock: Faulty doesn't count
       const before = after + taken;
       const unit   = item.unit || "pcs";
 

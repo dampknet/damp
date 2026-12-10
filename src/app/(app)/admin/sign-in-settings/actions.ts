@@ -245,8 +245,8 @@ export async function testMail(sendTest: boolean): Promise<ActionResult> {
 
     await sendEmail(
       me.email,
-      "DAMP test email",
-      baseTemplate(`<p style="color:#1a1814;font-size:14px;">Email is working. This test was sent from the DAMP sign-in settings page.</p>`),
+      "KIMS test email",
+      baseTemplate(`<p style="color:#1a1814;font-size:14px;">Email is working. This test was sent from the KIMS sign-in settings page.</p>`),
       settings,
     );
     return { ok: true, message: `Test email sent to ${me.email} from ${settings.senderEmail}.` };

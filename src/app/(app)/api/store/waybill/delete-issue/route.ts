@@ -2,6 +2,9 @@ import { storeEditor, warehouseOfIssue } from "@/lib/access";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentProfile } from "@/lib/auth";
+import { parseTakes } from "@/lib/rooms";
+import { restoreTakes } from "@/lib/rooms-db";
+import { addToCondition, refreshStatus } from "@/lib/conditions-db";
 
 export async function POST(req: Request) {
   try {
@@ -25,6 +28,10 @@ export async function POST(req: Request) {
       select: {
         id:              true,
         quantityTaken:   true,
+        quantityReturned: true,
+        quantityUsed:    true,
+        fromLocations:   true,
+        conditionAtIssue: true,
         inventoryItemId: true,
         inventoryItem:   { select: { uncountable: true } },
         lines: {
@@ -77,10 +84,14 @@ export async function POST(req: Request) {
             where: { id: issue.inventoryItemId },
             data:  { quantity: { increment: issue.quantityTaken } },
           });
+          // Back into the rooms and the condition it was taken from.
+          await restoreTakes(tx, issue.inventoryItemId, parseTakes(issue.fromLocations));
+          await addToCondition(tx, issue.inventoryItemId, issue.quantityTaken, issue.conditionAtIssue);
         }
 
         await tx.warehouseIssue.delete({ where: { id: issueId } });
       }
+      if (!issue.inventoryItem.uncountable) await refreshStatus(tx, issue.inventoryItemId);
     });
 
     return NextResponse.json({ ok: true });

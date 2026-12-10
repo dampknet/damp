@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentProfile } from "@/lib/auth";
 import { typeLabel } from "@/lib/item-types";
 import InventorySiteClient from "./InventorySiteClient";
+import { isTrackedItem, roomBreakdown, roomText } from "@/lib/rooms";
+import { conditionBreakdown } from "@/lib/conditions";
 
 export default async function InventorySitePage({
   params,
@@ -38,6 +40,9 @@ export default async function InventorySitePage({
           itemCode:     true,
           manufacturer: true,
           model:        true,
+          location:     true,
+          rooms:        { select: { location: true, quantity: true } },
+          conditionStock: { select: { condition: true, quantity: true } },
           quantity:     true,
           uncountable:  true,
           unit:         true,
@@ -50,6 +55,7 @@ export default async function InventorySitePage({
               entityCode: true,
               status:     true,
               condition:  true,
+              location:   true,
             },
           },
         },
@@ -59,14 +65,23 @@ export default async function InventorySitePage({
 
   if (!site) return notFound();
 
-  const itemsWithCondition = site.items.map(({ typeRef, subType, ...item }) => ({
-    ...item,
-    typeName:    typeRef?.name ?? null,
-    subTypeName: subType?.name ?? null,
-    typeLabel:   typeLabel({ itemType: item.itemType, typeRef, subType }),
-    tracked:     typeRef?.tracked ?? item.itemType === "EQUIPMENT",
-    condition:   item.condition,
-  }));
+  const itemsWithCondition = site.items.map(({ typeRef, subType, rooms, conditionStock, ...item }) => {
+    const tracked = isTrackedItem({ itemType: item.itemType, typeRef });
+    const parts   = roomBreakdown({ ...item, tracked, rooms, units: item.instances });
+    return {
+      ...item,
+      typeName:    typeRef?.name ?? null,
+      subTypeName: subType?.name ?? null,
+      typeLabel:   typeLabel({ itemType: item.itemType, typeRef, subType }),
+      tracked,
+      condition:   item.condition,
+      // Where the stock is in the warehouse (rooms with counts), for the Location column.
+      roomParts:   parts,
+      roomsText:   roomText(parts),
+      // Stock per condition (New 300 · Used 20 · Faulty 2).
+      conditionParts: conditionBreakdown({ ...item, tracked, conditionStock, units: item.instances }),
+    };
+  });
 
   const summary = {
     totalItems:      String(site.items.length),

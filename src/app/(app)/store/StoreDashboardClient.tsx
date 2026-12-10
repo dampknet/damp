@@ -70,7 +70,9 @@ function SummaryCard({ dark, label, value, sub, accent, href }: {
 
 export default function StoreDashboardClient({
   role, canEdit, email, summary, siteCards, isAdmin, createSiteAction, updateSiteAction, deleteSiteAction,
+  approvals = { mine: null, all: null },
 }: {
+  approvals?:        { mine: number | null; all: number | null };   // null = not shown to this user
   role:              string;
   canEdit:           boolean;
   email:             string | null;
@@ -399,10 +401,12 @@ export default function StoreDashboardClient({
 
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {[
+            ...(approvals.mine !== null ? [{ href: "/store/approvals", label: "My Approvals", sub: approvals.mine ? `${approvals.mine} request${approvals.mine === 1 ? "" : "s"} waiting for you` : "Nothing waiting for you", accent: "bg-[#2a7d52]" }] : []),
+            ...(approvals.all  !== null ? [{ href: "/store/requests",  label: "All Requests", sub: approvals.all ? `${approvals.all} awaiting or queried` : "All approved", accent: "bg-[#0f766e]" }] : []),
             { href: "/store/deliveries", label: "Pending Deliveries", sub: `${summary.pendingDeliveries} waiting at sites`, accent: "bg-[#7c3aed]" },
             { href: "/store/returns",    label: "Awaiting Return",    sub: `${summary.awaitingReturns} unused unit${summary.awaitingReturns === 1 ? "" : "s"} to come back`, accent: "bg-[#0e7490]" },
             { href: "/store/restocks",  label: "Restock Log",  sub: `${summary.restockCount} restocks`,    accent: "bg-[#2a7d52]" },
-            { href: "/store/issues",    label: "Issue Log",    sub: `${summary.issueCount} issues`,        accent: "bg-[#c8611a]" },
+            { href: "/store/issues",    label: "Request Log",  sub: `${summary.issueCount} requests`,        accent: "bg-[#c8611a]" },
             { href: "/store/checkouts", label: "Checked Out",  sub: `${summary.checkedOutEquipment} open`, accent: "bg-[#1d5fa8]" },
             { href: "/store/alerts",    label: "Stock Alerts", sub: `${summary.lowStockItems} flagged`,    accent: "bg-[#b08b2c]" },
           ].map((l) => (

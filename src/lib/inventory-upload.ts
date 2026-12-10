@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { cleanRoom } from "@/lib/rooms";
 import { getAutoInventoryStatus } from "@/lib/inventory-status";
 import {
   ITEM_TYPE_ALIASES,
@@ -29,12 +30,16 @@ export type PreviewRow = {
   itemCode:    string;
   quantity:    string;
   unit:        string;
+  location:    string;
   condition:   string;
   uncountable: boolean;
   error:       string | null;
+  mergeKey:    string | null;   // rows with the same key become ONE item (same item at different locations)
 };
 
 export type ValidRow = {
+  rowNumber:        number;              // row in the file
+  mergeKey:         string;              // same key = same item, stock split across locations
   itemType:         InventoryItemType;   // legacy category (kept filled)
   typeId:           string;
   subTypeId:        string | null;
@@ -42,6 +47,7 @@ export type ValidRow = {
   description:      string | null;
   manufacturer:     string | null;
   model:            string | null;
+  location:         string | null;
   itemCode:         string | null;
   serialNumber:     string | null;
   quantity:         number;
@@ -129,7 +135,10 @@ export async function parseInventoryFile({
     existingItems.map((x) => normalizeUpper(x.itemCode ?? "")).filter(Boolean)
   );
 
-  const seenUploadItemCodes = new Set<string>();
+  // Same item on several rows (same item code, or same name + type when there is no code):
+  // allowed when each row has a different location or condition; they are imported as ONE item with its
+  // stock split by room and by condition.
+  const seenItems = new Map<string, { condition: string; uncountable: boolean; locations: Set<string> }>();
 
   // Managed item types: match by name (or the old fixed names), and check what this warehouse uses.
   const [allTypes, links] = await Promise.all([
@@ -167,6 +176,7 @@ export async function parseInventoryFile({
     const description  = normalizeText(r["description"] ?? r["Description"] ?? "");
     const manufacturer = normalizeText(r["manufacturer"] ?? r["Manufacturer"] ?? "");
     const model        = normalizeText(r["model"] ?? r["Model"] ?? "");
+    const location     = cleanRoom(r["location"] ?? r["Location"] ?? r["LOCATION"] ?? "");
     const itemCodeRaw  = normalizeText(r["item code"] ?? r["itemcode"] ?? r["itemCode"] ?? r["Item Code"] ?? "");
     const serialNumber = normalizeText(r["serial number"] ?? r["serialnumber"] ?? r["serialNumber"] ?? "");
     const quantityRaw  = normalizeText(r["quantity"] ?? r["Quantity"] ?? "");
@@ -227,13 +237,24 @@ export async function parseInventoryFile({
     if (!error && itemCodeKey) {
       if (existingItemCodes.has(itemCodeKey)) {
         error = `Item code ${itemCodeRaw} already exists in this site — use Restock instead`;
-      } else if (seenUploadItemCodes.has(itemCodeKey)) {
-        error = `Duplicate item code ${itemCodeRaw} in upload file`;
       }
     }
 
     const validConditions = ["NEW", "UNUSED", "USED", "FAULTY"];
     const condition = (validConditions.includes(conditionRaw) ? conditionRaw : "NEW") as EquipmentCondition;
+
+    const mergeKey = itemCodeKey ? `code:${itemCodeKey}` : `name:${main?.id ?? ""}|${subId ?? ""}|${name.toLowerCase()}`;
+    const roomKey  = `${location.toLowerCase()}|${condition}`;
+    const seen     = seenItems.get(mergeKey);
+    if (!error && seen) {
+      if (uncountable || seen.uncountable) {
+        error = `"${name}" is on more than one row. N/A items can't be split across locations — keep one row`;
+      } else if (seen.locations.has(roomKey)) {
+        error = location
+          ? `"${name}" (${condition}) is already on another row at ${location} — put that quantity on one row`
+          : `"${name}" (${condition}) is on more than one row without a location — put that quantity on one row`;
+      }
+    }
 
     const status = getAutoInventoryStatus({
       quantity:        Math.trunc(uncountable ? 0 : quantity),
@@ -249,13 +270,17 @@ export async function parseInventoryFile({
       itemCode:    itemCodeRaw || "(auto)",
       quantity:    uncountable ? "N/A" : String(quantity),
       unit,
+      location,
       condition:   conditionRaw || "NEW",
       uncountable,
       error,
+      mergeKey:    error ? null : mergeKey,
     });
 
     if (!error && itemType && main) {
-      if (itemCodeKey) seenUploadItemCodes.add(itemCodeKey);
+      const s0 = seenItems.get(mergeKey) ?? { condition, uncountable, locations: new Set<string>() };
+      s0.locations.add(roomKey);
+      seenItems.set(mergeKey, s0);
 
       // Item code given in the file with a different short code than this warehouse uses for the type?
       const seg = /^[^-]+-([^-]+)-\d/.exec(itemCodeKey)?.[1];
@@ -267,6 +292,8 @@ export async function parseInventoryFile({
       }
 
       validRows.push({
+        rowNumber,
+        mergeKey,
         itemType,
         typeId:    main.id,
         subTypeId: subId,
@@ -274,6 +301,7 @@ export async function parseInventoryFile({
         description:      description  || null,
         manufacturer:     manufacturer || null,
         model:            model        || null,
+        location:         location     || null,
         itemCode:         itemCodeRaw  || null,
         serialNumber:     serialNumber || null,
         quantity:         Math.trunc(uncountable ? 0 : quantity),

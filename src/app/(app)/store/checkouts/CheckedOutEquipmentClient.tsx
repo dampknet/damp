@@ -12,11 +12,13 @@ type Row = {
   purpose:          string;
   authorizedBy:     string;
   issuedAt:         Date;
-  expectedReturnDate: Date | null;
+  destination:      string | null;
+  quantityTaken:    number;
   inventoryItem: {
     name:              string;
-    itemCode:          string | null;      // ✅ replaces stockNumber
-    entityCodePreview: string;             // ✅ replaces serialNumber
+    itemCode:          string | null;
+    unit:              string | null;
+    entityCodePreview: string;
   };
   inventorySite: {
     id:   string;
@@ -152,12 +154,12 @@ export default function CheckedOutEquipmentClient({
               }>
                 <tr>
                   <th className="px-5 py-3 font-medium">No</th>
-                  <th className="px-5 py-3 font-medium">Site</th>
+                  <th className="px-5 py-3 font-medium">Warehouse</th>
                   <th className="px-5 py-3 font-medium">Item</th>
+                  <th className="px-5 py-3 font-medium">Destination</th>
                   <th className="px-5 py-3 font-medium">Requester</th>
                   <th className="px-5 py-3 font-medium">Authorized By</th>
                   <th className="px-5 py-3 font-medium">Issued At</th>
-                  <th className="px-5 py-3 font-medium text-right">Expected Return</th>
                 </tr>
               </thead>
 
@@ -198,12 +200,19 @@ export default function CheckedOutEquipmentClient({
                             {row.inventoryItem.itemCode}
                           </span>
                         )}
+                        <span className={`text-[10px] ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
+                          Qty {row.quantityTaken}{row.inventoryItem.unit ? ` ${row.inventoryItem.unit}` : ""}
+                        </span>
                         {row.inventoryItem.entityCodePreview !== "N/A" && (
                           <span className="font-mono text-[10px] italic text-sky-500">
                             {row.inventoryItem.entityCodePreview}
                           </span>
                         )}
                       </div>
+                    </td>
+
+                    <td className={dark ? "px-5 py-4 text-slate-300" : "px-5 py-4 text-[#5d584f]"}>
+                      {row.destination ?? "-"}
                     </td>
 
                     <td className="px-5 py-4">
@@ -216,19 +225,14 @@ export default function CheckedOutEquipmentClient({
                     </td>
 
                     <td className={dark ? "px-5 py-4 text-slate-300" : "px-5 py-4 text-[#5d584f]"}>
-                      {row.authorizedBy}
+                      {row.authorizedBy || "-"}
                     </td>
 
                     <td className={dark ? "px-5 py-4 text-slate-300" : "px-5 py-4 text-[#5d584f]"}>
-                      {new Date(row.issuedAt).toLocaleDateString()}
-                    </td>
-
-                    <td className="px-5 py-4 text-right">
-                      <span className={dark ? "text-slate-300" : "text-[#5d584f]"}>
-                        {row.expectedReturnDate
-                          ? new Date(row.expectedReturnDate).toLocaleDateString()
-                          : "-"}
-                      </span>
+                      <div>{new Date(row.issuedAt).toLocaleDateString()}</div>
+                      <div className={dark ? "text-[10px] text-slate-500" : "text-[10px] text-[#8b857c]"}>
+                        {new Date(row.issuedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </div>
                     </td>
                   </tr>
                 ))}

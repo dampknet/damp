@@ -28,6 +28,10 @@ export async function GET() {
       itemTypes,
       warehouseItemTypes,
       userStoreAccess,
+      itemLocationStock,
+      userAuthorizeSites,
+      issueRequests,
+      itemConditionStock,
     ] = await Promise.all([
       prisma.inventorySite.findMany({ orderBy: { createdAt: "asc" } }),
       prisma.inventoryItem.findMany({ orderBy: { createdAt: "asc" } }),
@@ -51,6 +55,10 @@ export async function GET() {
       prisma.itemType.findMany({ orderBy: [{ parentId: { sort: "asc", nulls: "first" } }, { createdAt: "asc" }] }),
       prisma.warehouseItemType.findMany(),
       prisma.userStoreAccess.findMany(),
+      prisma.itemLocationStock.findMany(),
+      prisma.userAuthorizeSite.findMany(),
+      prisma.issueRequest.findMany(),
+      prisma.itemConditionStock.findMany(),
     ]);
 
     const includeHashes = profile.isMasterAdmin;
@@ -60,6 +68,7 @@ export async function GET() {
 
     const backup = {
       _meta: {
+        app:        "KIMS",
         version:    "1.0",
         exportedAt: new Date().toISOString(),
         exportedBy: profile.email,
@@ -82,6 +91,10 @@ export async function GET() {
           itemTypes:           itemTypes.length,
           warehouseItemTypes:  warehouseItemTypes.length,
           userStoreAccess:     userStoreAccess.length,
+          itemLocationStock:   itemLocationStock.length,
+          userAuthorizeSites:  userAuthorizeSites.length,
+          issueRequests:       issueRequests.length,
+          itemConditionStock:  itemConditionStock.length,
         },
       },
       categories,
@@ -91,6 +104,8 @@ export async function GET() {
       inventorySites,
       inventoryItems,
       assetInstances,
+      itemLocationStock,
+      itemConditionStock,
       inventoryRestocks,
       warehouseIssues,
       warehouseIssueLines,
@@ -98,13 +113,15 @@ export async function GET() {
       assets,
       userProfiles: safeProfiles,
       userStoreAccess,
+      userAuthorizeSites,
+      issueRequests,
       activityLogs,
       storeItems,
       issueReturns,
     };
 
     const json     = JSON.stringify(backup, null, 2);
-    const filename = `damp-backup-${new Date().toISOString().split("T")[0]}.json`;
+    const filename = `kims-backup-${new Date().toISOString().split("T")[0]}.json`;
 
     return new NextResponse(json, {
       headers: {

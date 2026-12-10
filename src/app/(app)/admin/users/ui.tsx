@@ -8,7 +8,7 @@ import {
   updateUserRole, addUser, removeUser,
   setMasterAdmin, suspendUser, reinstateUser, unlockUser,
   createEmergencyAccount, setLocalPassword, removeLocalPassword, setAccessExpiry,
-  changeUserEmail, setUserAccess,
+  changeUserEmail, setUserAccess, setUserApprovals,
 } from "./actions";
 import {
   UserPlus, Users, ShieldCheck, X, Trash2, Search, CheckCircle,
@@ -40,6 +40,11 @@ interface UserRow {
   allStores:          boolean;
   stores:             { id: string; level: "FULL" | "VIEW" }[];
   accessSummary:      string;
+  canAuthorize:       boolean;
+  authorizeAll:       boolean;
+  isLogisticsOfficer: boolean;
+  authorizeSites:     string[];
+  approvalSummary:    string;
 }
 
 type Warehouse = { id: string; name: string };
@@ -123,6 +128,10 @@ export default function UsersTable({
   const [acStore,       setAcStore]       = useState(true);
   const [acAll,         setAcAll]         = useState(true);
   const [acStores,      setAcStores]      = useState<Record<string, "FULL" | "VIEW">>({});
+  const [apAuth,        setApAuth]        = useState(false);
+  const [apAll,         setApAll]         = useState(false);
+  const [apSites,       setApSites]       = useState<string[]>([]);
+  const [apLogi,        setApLogi]        = useState(false);
 
   const [emailFor,      setEmailFor]      = useState<UserRow | null>(null);
   const [emailValue,    setEmailValue]    = useState("");
@@ -264,6 +273,10 @@ export default function UsersTable({
     setAcStore(u.storeAccess);
     setAcAll(u.allStores);
     setAcStores(Object.fromEntries(u.stores.map((s) => [s.id, s.level])));
+    setApAuth(u.canAuthorize);
+    setApAll(u.authorizeAll);
+    setApSites(u.authorizeSites);
+    setApLogi(u.isLogisticsOfficer);
     setFormError(null);
     setAccessFor(u);
   };
@@ -272,16 +285,29 @@ export default function UsersTable({
     e.preventDefault();
     if (!accessFor) return;
     setFormError(null);
-    if (!acSites && !acStore) { setFormError("Turn on Sites, Store, or both."); return; }
+    const master = accessFor.isMasterAdmin;
+    if (!master && !acSites && !acStore) { setFormError("Turn on Sites, Store, or both."); return; }
     const stores = Object.entries(acStores).map(([id, level]) => ({ id, level }));
-    if (acStore && !acAll && !stores.length) { setFormError("Tick at least one warehouse, or choose All stores."); return; }
+    if (!master && acStore && !acAll && !stores.length) { setFormError("Tick at least one warehouse, or choose All stores."); return; }
+    if (apAuth && !apAll && !apSites.length) { setFormError("Tick at least one warehouse they can authorize for, or choose All warehouses."); return; }
     const target = accessFor;
     startTransition(async () => {
       try {
-        const r = await setUserAccess(target.id, { siteAccess: acSites, storeAccess: acStore, allStores: acAll, stores });
-        if (!r.ok) { setFormError(r.message); return; }
+        let msg = "";
+        if (!master) {
+          const r = await setUserAccess(target.id, { siteAccess: acSites, storeAccess: acStore, allStores: acAll, stores });
+          if (!r.ok) { setFormError(r.message); return; }
+          msg = r.message.replace(/^Access saved: /, "");
+        }
+        const changedApprovals = apAuth !== target.canAuthorize || apAll !== target.authorizeAll || apLogi !== target.isLogisticsOfficer
+          || [...apSites].sort().join() !== [...target.authorizeSites].sort().join();
+        if (changedApprovals) {
+          const a = await setUserApprovals(target.id, { canAuthorize: apAuth, authorizeAll: apAll, sites: apSites, logistics: apLogi });
+          if (!a.ok) { setFormError(a.message); return; }
+          msg = msg ? `${msg} · ${a.message}` : a.message;
+        }
         setAccessFor(null);
-        showToast("success", `${target.email}: ${r.message.replace(/^Access saved: /, "")}`);
+        showToast("success", `${target.email}: ${msg || "No changes"}`);
       } catch (error: any) {
         setFormError(error?.message || "Could not save access");
       }
@@ -570,6 +596,7 @@ export default function UsersTable({
                         </div>
                         <div className={`mt-1.5 max-w-[16rem] text-[11px] leading-snug ${muted}`} title={u.accessSummary}>
                           {u.accessSummary}
+                          {u.approvalSummary && <span className="mt-0.5 block font-semibold">{u.approvalSummary}</span>}
                         </div>
                       </td>
 
@@ -593,11 +620,9 @@ export default function UsersTable({
                             </button>
                           )}
 
-                          {!u.isMasterAdmin && (
-                            <button disabled={isPending} className={actionBtn("neutral")} onClick={() => openAccess(u)}>
-                              <SlidersHorizontal size={12} /> Access
-                            </button>
-                          )}
+                          <button disabled={isPending} className={actionBtn("neutral")} onClick={() => openAccess(u)}>
+                            <SlidersHorizontal size={12} /> Access
+                          </button>
 
                           <button disabled={isPending} className={actionBtn("neutral")} onClick={() => openEmail(u)}>
                             <Mail size={12} /> Change Email
@@ -885,7 +910,13 @@ export default function UsersTable({
                   </p>
                 </div>
 
-                <div>
+                {accessFor.isMasterAdmin && (
+                  <div className={`rounded-xl border ${border} px-3 py-2.5 text-xs ${muted}`}>
+                    Master admins always see everything. Only the approval settings below apply.
+                  </div>
+                )}
+
+                {!accessFor.isMasterAdmin && <div>
                   <div className={`mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] ${muted}`}>Areas</div>
                   <div className="grid gap-2 sm:grid-cols-2">
                     {([
@@ -901,9 +932,9 @@ export default function UsersTable({
                       </label>
                     ))}
                   </div>
-                </div>
+                </div>}
 
-                {acStore && (
+                {!accessFor.isMasterAdmin && acStore && (
                   <div>
                     <div className={`mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] ${muted}`}>Warehouses</div>
                     <label className={`mb-2 flex cursor-pointer items-center gap-2 text-sm font-semibold ${txt}`}>
@@ -952,6 +983,47 @@ export default function UsersTable({
                     </p>
                   </div>
                 )}
+
+                <div>
+                  <div className={`mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] ${muted}`}>Request approvals</div>
+                  <label className={`mb-2 flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${apLogi ? (dark ? "border-sky-500/40 bg-sky-500/10" : "border-[#1d5fa8]/40 bg-[#e8f0fb]") : border}`}>
+                    <input type="checkbox" checked={apLogi} onChange={(e) => setApLogi(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#1d5fa8]" />
+                    <span>
+                      <span className={`block text-sm font-semibold ${txt}`}>Logistics officer</span>
+                      <span className={`block text-[11px] ${muted}`}>Authorizes at every warehouse, sees All Requests, sends reminders and can approve on an authorizer&apos;s behalf. Gets an email when a request is queried.</span>
+                    </span>
+                  </label>
+                  <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${apAuth ? (dark ? "border-sky-500/40 bg-sky-500/10" : "border-[#1d5fa8]/40 bg-[#e8f0fb]") : border}`}>
+                    <input type="checkbox" checked={apAuth} onChange={(e) => setApAuth(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#1d5fa8]" />
+                    <span>
+                      <span className={`block text-sm font-semibold ${txt}`}>Can authorize requests</span>
+                      <span className={`block text-[11px] ${muted}`}>Appears in the &quot;Authorized By&quot; list, gets the approval email, and their own requests are approved automatically.</span>
+                    </span>
+                  </label>
+                  {apAuth && (
+                    <div className="mt-2 pl-1">
+                      <label className={`mb-2 flex cursor-pointer items-center gap-2 text-sm font-semibold ${txt}`}>
+                        <input type="radio" name="apscope" checked={apAll} onChange={() => setApAll(true)} className="h-4 w-4 accent-[#1d5fa8]" />
+                        All warehouses
+                      </label>
+                      <label className={`mb-2 flex cursor-pointer items-center gap-2 text-sm font-semibold ${txt}`}>
+                        <input type="radio" name="apscope" checked={!apAll} onChange={() => setApAll(false)} className="h-4 w-4 accent-[#1d5fa8]" />
+                        Only these warehouses
+                      </label>
+                      {!apAll && (
+                        <div className={`divide-y rounded-xl border ${border} ${dark ? "divide-white/5" : "divide-[#eee7dd]"}`}>
+                          {warehouses.map((w) => (
+                            <label key={w.id} className={`flex cursor-pointer items-center gap-2 px-3 py-2.5 text-sm ${txt}`}>
+                              <input type="checkbox" checked={apSites.includes(w.id)} className="h-4 w-4 accent-[#1d5fa8]"
+                                onChange={(e) => setApSites((list) => e.target.checked ? [...list, w.id] : list.filter((x) => x !== w.id))} />
+                              <span className="truncate">{w.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {formError && (
                   <div className={dark ? "rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-300" : "rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"}>

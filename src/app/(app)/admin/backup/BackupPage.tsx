@@ -29,7 +29,7 @@ export default function BackupPage() {
       const url  = URL.createObjectURL(blob);
       const a    = document.createElement("a");
       a.href     = url;
-      a.download = `damp-backup-${new Date().toISOString().split("T")[0]}.json`;
+      a.download = `kims-backup-${new Date().toISOString().split("T")[0]}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
@@ -192,7 +192,7 @@ export default function BackupPage() {
               Restore from Backup
             </div>
             <div className={dark ? "mt-1 text-sm text-slate-400" : "mt-1 text-sm text-[#8b857c]"}>
-              Upload a DAMP backup JSON file to restore data. Existing records are kept — only missing records are added (safe merge, not overwrite).
+              Upload a KIMS backup JSON file to restore data. Existing records are kept — only missing records are added (safe merge, not overwrite).
             </div>
           </div>
           <div className="p-6 space-y-4">
@@ -232,7 +232,7 @@ export default function BackupPage() {
                   <div className={dark ? "text-xs text-slate-500" : "text-xs text-[#8b857c]"}>
                     {selectedFile
                       ? `${(selectedFile.size / 1024).toFixed(1)} KB selected`
-                      : "Click to browse for a DAMP backup file"
+                      : "Click to browse for a KIMS backup file"
                     }
                   </div>
                 </div>
@@ -301,10 +301,10 @@ export default function BackupPage() {
             <ul className="space-y-2">
               {[
                 "Download a backup at the end of each week and save to Google Drive.",
-                "Label your files clearly — e.g. damp-backup-2026-07-20.json",
+                "Label your files clearly — e.g. kims-backup-2026-07-20.json",
                 "Keep at least 3 recent backups in case one is corrupted.",
                 "After any major data import or bulk operation, always take a fresh backup.",
-                "If the system crashes, restore on a fresh Supabase project then import the backup.",
+                "If the system crashes, set the database up again on the server, then import the latest backup here.",
               ].map((tip) => (
                 <li key={tip} className={`flex items-start gap-2 text-xs ${dark ? "text-slate-400" : "text-[#6b655d]"}`}>
                   <span className="mt-0.5 shrink-0 text-emerald-500">✓</span>

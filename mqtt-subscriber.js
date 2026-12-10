@@ -22,11 +22,11 @@ function decryptSecret(value) {
 }
 
 async function main() {
-  console.log("[DAMP Fuel] Starting MQTT subscriber...");
+  console.log("[KIMS Fuel] Starting MQTT subscriber...");
 
   const config = await prisma.mqttConfig.findFirst();
   if (!config) {
-    console.error("[DAMP Fuel] No MqttConfig found in database. Configure it at /admin/mqtt first.");
+    console.error("[KIMS Fuel] No MqttConfig found in database. Configure it at /admin/mqtt first.");
     process.exit(1);
   }
 
@@ -36,11 +36,11 @@ async function main() {
   });
 
   if (!sites.length) {
-    console.error("[DAMP Fuel] No sites found in database.");
+    console.error("[KIMS Fuel] No sites found in database.");
     process.exit(1);
   }
 
-  console.log(`[DAMP Fuel] Found ${sites.length} sites to monitor.`);
+  console.log(`[KIMS Fuel] Found ${sites.length} sites to monitor.`);
 
   const siteMap = {};
   for (const site of sites) {
@@ -51,7 +51,7 @@ async function main() {
 
   const brokerUrl = `mqtts://${config.clusterUrl}:${config.mqttPort}`;
 
-  console.log(`[DAMP Fuel] Connecting to ${brokerUrl}...`);
+  console.log(`[KIMS Fuel] Connecting to ${brokerUrl}...`);
 
   const client = mqtt.connect(brokerUrl, {
     username:           config.username,
@@ -63,14 +63,14 @@ async function main() {
   });
 
   client.on("connect", () => {
-    console.log("[DAMP Fuel] Connected to HiveMQ ✓");
+    console.log("[KIMS Fuel] Connected to HiveMQ ✓");
 
     const topics = Object.keys(siteMap).map((name) => `${name}/fuel`);
     client.subscribe(topics, { qos: 1 }, (err) => {
       if (err) {
-        console.error("[DAMP Fuel] Subscription error:", err.message);
+        console.error("[KIMS Fuel] Subscription error:", err.message);
       } else {
-        console.log(`[DAMP Fuel] Subscribed to ${topics.length} topics ✓`);
+        console.log(`[KIMS Fuel] Subscribed to ${topics.length} topics ✓`);
       }
     });
   });
@@ -82,7 +82,7 @@ async function main() {
       const siteId   = siteMap[siteName];
 
       if (!siteId) {
-        console.warn(`[DAMP Fuel] Unknown site topic: ${topic}`);
+        console.warn(`[KIMS Fuel] Unknown site topic: ${topic}`);
         return;
       }
 
@@ -90,7 +90,7 @@ async function main() {
       const level = parseFloat(raw);
 
       if (isNaN(level)) {
-        console.warn(`[DAMP Fuel] Invalid payload on ${topic}: "${raw}"`);
+        console.warn(`[KIMS Fuel] Invalid payload on ${topic}: "${raw}"`);
         return;
       }
 
@@ -99,31 +99,31 @@ async function main() {
         data:  { fuelLevel: level },
       });
 
-      console.log(`[DAMP Fuel] ${siteName} → ${level}%`);
+      console.log(`[KIMS Fuel] ${siteName} → ${level}%`);
 
     } catch (error) {
-      console.error("[DAMP Fuel] Error processing message:", error.message);
+      console.error("[KIMS Fuel] Error processing message:", error.message);
     }
   });
 
   client.on("error", (err) => {
-    console.error("[DAMP Fuel] MQTT error:", err.message);
+    console.error("[KIMS Fuel] MQTT error:", err.message);
   });
 
   client.on("reconnect", () => {
-    console.log("[DAMP Fuel] Reconnecting to HiveMQ...");
+    console.log("[KIMS Fuel] Reconnecting to HiveMQ...");
   });
 
   client.on("offline", () => {
-    console.warn("[DAMP Fuel] MQTT client offline — will retry...");
+    console.warn("[KIMS Fuel] MQTT client offline — will retry...");
   });
 
   client.on("close", () => {
-    console.warn("[DAMP Fuel] Connection closed.");
+    console.warn("[KIMS Fuel] Connection closed.");
   });
 }
 
 main().catch((err) => {
-  console.error("[DAMP Fuel] Fatal error:", err);
+  console.error("[KIMS Fuel] Fatal error:", err);
   process.exit(1);
 });

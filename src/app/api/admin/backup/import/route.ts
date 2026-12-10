@@ -15,7 +15,7 @@ export async function POST(req: Request) {
     // Validate backup structure
     if (!body._meta || !body._meta.version) {
       return NextResponse.json(
-        { error: "Invalid backup file. Not a DAMP backup." },
+        { error: "Invalid backup file. Not a KIMS backup." },
         { status: 400 }
       );
     }
@@ -32,6 +32,7 @@ export async function POST(req: Request) {
       body.userProfiles    = [];
       body.activityLogs    = [];
       body.userStoreAccess = [];
+      body.userAuthorizeSites = [];
     }
 
     // ── Restore in dependency order (parents before children) ────────────────
@@ -92,6 +93,10 @@ export async function POST(req: Request) {
     }
 
     // 4a. Which warehouses each user may see (depends on UserProfile + InventorySite)
+    if (body.userAuthorizeSites?.length) {
+      await prisma.userAuthorizeSite.createMany({ data: body.userAuthorizeSites, skipDuplicates: true });
+      results.userAuthorizeSites = body.userAuthorizeSites.length;
+    }
     if (body.userStoreAccess?.length) {
       await prisma.userStoreAccess.createMany({ data: body.userStoreAccess, skipDuplicates: true });
       results.userStoreAccess = body.userStoreAccess.length;
@@ -127,6 +132,19 @@ export async function POST(req: Request) {
       results.assetInstances = body.assetInstances.length;
     }
 
+    // 6b. Stock per room (depends on InventoryItem)
+    if (body.itemLocationStock?.length) {
+      await prisma.itemLocationStock.createMany({
+        data:           body.itemLocationStock,
+        skipDuplicates: true,
+      });
+      results.itemLocationStock = body.itemLocationStock.length;
+    }
+    if (body.itemConditionStock?.length) {
+      await prisma.itemConditionStock.createMany({ data: body.itemConditionStock, skipDuplicates: true });
+      results.itemConditionStock = body.itemConditionStock.length;
+    }
+
     // 7. InventoryRestocks (depends on InventoryItem + InventorySite)
     if (body.inventoryRestocks?.length) {
       await prisma.inventoryRestock.createMany({
@@ -139,7 +157,9 @@ export async function POST(req: Request) {
     // 8. WarehouseIssues (depends on InventoryItem + InventorySite)
     if (body.warehouseIssues?.length) {
       await prisma.warehouseIssue.createMany({
-        data:           body.warehouseIssues,
+        // An empty JSON field (fromLocations) can't be sent as null: leave it out instead.
+        data:           body.warehouseIssues.map(({ fromLocations, ...row }: { fromLocations?: unknown; [k: string]: unknown }) =>
+                          (fromLocations == null ? row : { ...row, fromLocations })),
         skipDuplicates: true,
       });
       results.warehouseIssues = body.warehouseIssues.length;
@@ -152,6 +172,16 @@ export async function POST(req: Request) {
         skipDuplicates: true,
       });
       results.warehouseIssueLines = body.warehouseIssueLines.length;
+    }
+
+    // 9a. Request approvals (one per waybill; the authorizer link is dropped if that account isn't restored)
+    if (body.issueRequests?.length) {
+      const ids = new Set((await prisma.userProfile.findMany({ select: { id: true } })).map((u) => u.id));
+      await prisma.issueRequest.createMany({
+        data:           body.issueRequests.map((r: any) => ({ ...r, authorizerId: r.authorizerId && ids.has(r.authorizerId) ? r.authorizerId : null })),
+        skipDuplicates: true,
+      });
+      results.issueRequests = body.issueRequests.length;
     }
 
     // 9b. Returns received at the store (depends on WarehouseIssue)

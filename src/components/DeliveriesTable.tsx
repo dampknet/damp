@@ -4,7 +4,10 @@ import Link from "next/link";
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Clock, FileText, Loader2, PackageCheck, Undo2, X } from "lucide-react";
-import { confirmDeliveries, type ConfirmItem } from "@/app/(app)/store/deliveries/actions";
+import { confirmDeliveries, type ConfirmItem, type ConfirmReturn } from "@/app/(app)/store/deliveries/actions";
+
+const CONDITIONS = ["NEW", "UNUSED", "USED", "FAULTY"] as const;
+const COND_LABEL: Record<string, string> = { NEW: "New", UNUSED: "Unused", USED: "Used", FAULTY: "Faulty" };
 import ReceiveReturnDialog from "@/components/ReceiveReturnDialog";
 import type { DeliveryRow } from "@/lib/deliveries";
 
@@ -30,6 +33,7 @@ export default function DeliveriesTable({
   const [usedUnits, setUsedUnits] = useState<Record<string, Set<string>>>({});
   const [backNow,  setBackNow]  = useState(false);
   const [returnedBy, setReturnedBy] = useState("");
+  const [returning, setReturning] = useState<Record<string, string>>({}); // item id -> condition it comes back in
   const [receiveId, setReceiveId] = useState<string | null>(null);
   const [message,  setMessage]  = useState<{ ok: boolean; text: string } | null>(null);
   const [pending,  start]       = useTransition();
@@ -51,18 +55,27 @@ export default function DeliveriesTable({
     setUsedUnits(Object.fromEntries(chosen.map((r) => [r.id, new Set(r.openUnits.map((u) => u.lineId))])));
     setBackNow(false);
     setReturnedBy("");
+    setReturning({});
     setDialog(true);
   };
 
-  const usedOf    = (r: DeliveryRow) => (r.tracked ? usedUnits[r.id]?.size ?? 0 : usedQty[r.id] ?? r.stillOut);
-  const leftovers = chosen.reduce((s, r) => s + Math.max(0, r.stillOut - usedOf(r)), 0);
-  const invalid   = chosen.some((r) => !r.tracked && !(usedOf(r) >= 0 && usedOf(r) <= r.stillOut && Number.isInteger(usedOf(r))));
+  const usedOf     = (r: DeliveryRow) => (r.tracked ? usedUnits[r.id]?.size ?? 0 : usedQty[r.id] ?? r.stillOut);
+  const delivering = chosen.filter((r) => !(r.id in returning));
+  const goingBack  = chosen.filter((r) => r.id in returning);
+  const leftovers  = delivering.reduce((s, r) => s + Math.max(0, r.stillOut - usedOf(r)), 0);
+  const invalid    = delivering.some((r) => !r.tracked && !(usedOf(r) >= 0 && usedOf(r) <= r.stillOut && Number.isInteger(usedOf(r))));
+  const toggleReturn = (r: DeliveryRow) => setReturning((prev) => {
+    const next = { ...prev };
+    if (r.id in next) delete next[r.id]; else next[r.id] = r.defaultCondition;
+    return next;
+  });
 
   const submit = () => start(async () => {
-    const items: ConfirmItem[] = chosen.map((r) => r.tracked
+    const items: ConfirmItem[] = delivering.map((r) => r.tracked
       ? { id: r.id, usedLineIds: [...(usedUnits[r.id] ?? [])] }
       : { id: r.id, used: usedOf(r) });
-    const res = await confirmDeliveries(items, note, backNow && leftovers > 0, returnedBy);
+    const back: ConfirmReturn[] = goingBack.map((r) => ({ id: r.id, condition: returning[r.id] }));
+    const res = await confirmDeliveries(items, note, backNow && leftovers > 0, returnedBy, back);
     setMessage({ ok: res.ok, text: res.message });
     setSelected(new Set());
     setNote("");
@@ -232,20 +245,47 @@ export default function DeliveriesTable({
           <div className={`max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-6 shadow-2xl ${dark ? "border-white/10 bg-[#101720]" : "border-[#e0dbd2] bg-white"}`}>
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className={`text-base font-semibold ${txt}`}>Confirm {chosen.length} item{chosen.length === 1 ? "" : "s"} delivered</h2>
-                <p className={`mt-1 text-xs ${muted}`}>Enter how many were actually used. Anything not used becomes “awaiting return” until the store receives it back.</p>
+                <h2 className={`text-base font-semibold ${txt}`}>Confirm {delivering.length} item{delivering.length === 1 ? "" : "s"} delivered{goingBack.length ? ` · ${goingBack.length} coming back` : ""}</h2>
+                <p className={`mt-1 text-xs ${muted}`}>Enter how many were actually used. Anything not used becomes “awaiting return” until the store receives it back. Click <b>Return</b> on an item that was not delivered: it goes straight back into stock.</p>
               </div>
               <button type="button" onClick={() => setDialog(false)} disabled={pending} aria-label="Close" className={muted}><X size={18} /></button>
             </div>
 
             <div className={`mt-4 divide-y rounded-xl border ${dark ? "divide-white/8 border-white/10" : "divide-[#eee7dd] border-[#e0dbd2]"}`}>
-              {chosen.map((r) => (
+              {chosen.map((r) => (r.id in returning) ? (
+                <div key={r.id} className={`px-3 py-3 ${dark ? "bg-violet-500/5" : "bg-violet-50/60"}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className={`text-sm font-semibold [overflow-wrap:anywhere] ${txt}`}>{r.itemName}</div>
+                      <div className={`text-[11px] font-semibold ${dark ? "text-violet-300" : "text-violet-700"}`}>
+                        Not delivered: all {r.stillOut} {r.unit || "pcs"} go back into {r.warehouseName} stock
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <select value={returning[r.id]} aria-label={`Condition of ${r.itemName}`}
+                        onChange={(e) => setReturning((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                        className={`rounded-lg border px-2 py-1.5 text-xs ${dark ? "border-white/10 bg-[#101720] text-slate-100" : "border-[#ddd5c9] bg-white"}`}>
+                        {CONDITIONS.map((c) => <option key={c} value={c}>{COND_LABEL[c]}{c === r.defaultCondition ? " (as issued)" : ""}</option>)}
+                      </select>
+                      <button type="button" onClick={() => toggleReturn(r)}
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${dark ? "border-white/10 text-slate-300" : "border-[#ddd5c9] text-[#5b564d]"}`}>
+                        Undo
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
                 <div key={r.id} className="px-3 py-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className={`text-sm font-semibold [overflow-wrap:anywhere] ${txt}`}>{r.itemName}</div>
                       <div className={`text-[11px] ${muted}`}>Sent {r.stillOut} {r.unit || "pcs"} to {r.siteName}</div>
                     </div>
+                    <button type="button" onClick={() => toggleReturn(r)} title="Not delivered: put it back into stock"
+                      className={`order-last inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                        dark ? "border-violet-500/30 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20" : "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"}`}>
+                      <Undo2 size={12} /> Return
+                    </button>
                     {!r.tracked && (
                       <label className={`flex shrink-0 items-center gap-2 text-xs font-semibold ${muted}`}>
                         Used
@@ -289,16 +329,22 @@ export default function DeliveriesTable({
               ))}
             </div>
 
+            {goingBack.length > 0 && (
+              <input value={returnedBy} onChange={(e) => setReturnedBy(e.target.value)} maxLength={120}
+                placeholder="Brought back by (leave blank = the person who took them)"
+                className={`mt-3 w-full rounded-lg border px-3 py-2 text-sm ${dark ? "border-white/10 bg-white/5 text-slate-100" : "border-[#ddd5c9] bg-white"}`} />
+            )}
+
             {leftovers > 0 && (
               <div className={`mt-3 rounded-xl border px-3 py-3 ${dark ? "border-violet-500/20 bg-violet-500/5" : "border-violet-200 bg-violet-50/60"}`}>
                 <label className={`flex cursor-pointer items-start gap-2 text-sm font-semibold ${txt}`}>
                   <input type="checkbox" checked={backNow} onChange={(e) => setBackNow(e.target.checked)} className="mt-0.5 h-4 w-4 accent-violet-600" />
                   <span>
-                    The engineer already brought the {leftovers} unused unit{leftovers === 1 ? "" : "s"} back — put {leftovers === 1 ? "it" : "them"} in stock now
+                    The engineer already brought the {leftovers} unused unit{leftovers === 1 ? "" : "s"} of the delivered items back — put {leftovers === 1 ? "it" : "them"} in stock now
                     <span className={`block text-[11px] font-normal ${muted}`}>Same condition as when issued. Leave unticked if they're still at the site.</span>
                   </span>
                 </label>
-                {backNow && (
+                {backNow && goingBack.length === 0 && (
                   <input value={returnedBy} onChange={(e) => setReturnedBy(e.target.value)} maxLength={120}
                     placeholder="Brought back by (leave blank = the person who took them)"
                     className={`mt-2 w-full rounded-lg border px-3 py-2 text-sm ${dark ? "border-white/10 bg-white/5 text-slate-100" : "border-[#ddd5c9] bg-white"}`} />
@@ -318,7 +364,9 @@ export default function DeliveriesTable({
               </button>
               <button type="button" onClick={submit} disabled={pending || invalid}
                 className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
-                {pending ? <><Loader2 size={14} className="animate-spin" /> Confirming…</> : "Confirm delivered"}
+                {pending ? <><Loader2 size={14} className="animate-spin" /> Confirming…</>
+                  : delivering.length && goingBack.length ? "Confirm and return"
+                  : goingBack.length ? `Return ${goingBack.length} item${goingBack.length === 1 ? "" : "s"} to stock` : "Confirm delivered"}
               </button>
             </div>
           </div>

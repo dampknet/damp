@@ -29,7 +29,7 @@ export default async function AuthErrorPage({
     : isLocked
     ? "Too many failed sign-in attempts. Wait a few minutes and try again, or ask a master admin to unlock your account."
     : isAccessDenied
-    ? "Your account has not been granted access to DAMP. Please contact your system administrator."
+    ? "Your account has not been granted access to KIMS. Please contact your system administrator."
     : isExpired
     ? "Your invite link has expired. Ask your admin to send a new invite."
     : "Something went wrong. Please try again.";

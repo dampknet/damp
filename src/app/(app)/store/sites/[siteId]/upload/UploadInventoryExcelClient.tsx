@@ -15,12 +15,16 @@ type PreviewRow = {
   itemCode:    string;
   quantity:    string;
   unit:        string;
+  location?:   string;
   condition:   string;
   uncountable: boolean;
   error:       string | null;
+  mergeKey?:   string | null;   // same key on several rows = one item split across locations
 };
 
 type ValidRow = {
+  rowNumber:        number;
+  mergeKey:         string;
   itemType:         string;
   typeId:           string;
   subTypeId:        string | null;
@@ -28,6 +32,7 @@ type ValidRow = {
   description:      string | null;
   manufacturer:     string | null;
   model:            string | null;
+  location?:        string | null;
   itemCode:         string | null;
   serialNumber:     string | null;
   quantity:         number;
@@ -109,18 +114,36 @@ export default function UploadInventoryExcelClient({
   const [previewLoading,  setPreviewLoading]   = useState(false);
   const [previewRows,     setPreviewRows]       = useState<PreviewRow[]>([]);
   const [validRows,       setValidRows]         = useState<ValidRow[]>([]);
+  // Both keyed by the row number in the file.
   const [entityRows,      setEntityRows]        = useState<Set<number>>(new Set());
+  const [removedRows,     setRemovedRows]       = useState<Set<number>>(new Set());
 
-  const toggleEntity = (idx: number) => {
+  const toggleEntity = (rowNumber: number) => {
     setEntityRows((prev) => {
       const next = new Set(prev);
-      next.has(idx) ? next.delete(idx) : next.add(idx);
+      next.has(rowNumber) ? next.delete(rowNumber) : next.add(rowNumber);
       return next;
     });
   };
+  const removeRow = (rowNumber: number) => setRemovedRows((prev) => new Set(prev).add(rowNumber));
 
-  const validCount   = useMemo(() => previewRows.filter((r) => !r.error).length, [previewRows]);
+  const validCount   = useMemo(() => previewRows.filter((r) => !r.error && !removedRows.has(r.rowNumber)).length, [previewRows, removedRows]);
   const invalidCount = useMemo(() => previewRows.filter((r) =>  r.error).length, [previewRows]);
+
+  // Rows of the same item at different locations are imported as one item: show how they combine.
+  const mergeInfo = useMemo(() => {
+    const m = new Map<string, { rows: number; total: number; rooms: number }>();
+    for (const r of previewRows) {
+      if (r.error || !r.mergeKey || removedRows.has(r.rowNumber)) continue;
+      const g = m.get(r.mergeKey) ?? { rows: 0, total: 0, rooms: 0 };
+      g.rows  += 1;
+      g.total += Number(r.quantity) || 0;
+      if (r.location) g.rooms += 1;
+      m.set(r.mergeKey, g);
+    }
+    return m;
+  }, [previewRows, removedRows]);
+  const itemCount = useMemo(() => [...mergeInfo.values()].length, [mergeInfo]);
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -169,6 +192,7 @@ export default function UploadInventoryExcelClient({
       setMissing(data.missing ?? []);
       setCodeHints(data.codeHints ?? []);
       setEntityRows(new Set());
+      setRemovedRows(new Set());
 
       if ((data.validRows ?? []).length === 0) {
         setPreviewError("No valid rows found to import");
@@ -203,10 +227,9 @@ export default function UploadInventoryExcelClient({
 
   const suggestCode = (name: string) => name.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4) || "NEW";
 
-  const enrichedValidRows: ValidRow[] = validRows.map((row, idx) => ({
-    ...row,
-    createEntities: entityRows.has(idx),
-  }));
+  const enrichedValidRows: ValidRow[] = validRows
+    .filter((row) => !removedRows.has(row.rowNumber))
+    .map((row) => ({ ...row, createEntities: entityRows.has(row.rowNumber) }));
 
   return (
     <div className={dark
@@ -281,6 +304,9 @@ export default function UploadInventoryExcelClient({
                   itemtype, name, description, manufacturer,
                   item code, serial number, quantity, unit,
                   reorderlevel, targetstock level, condition
+                </div>
+                <div className={`mt-3 text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
+                  <span className="font-semibold">location</span> (optional): where the item sits in the warehouse, e.g. Room 2. The same item in two rooms? Put it on two rows with the same item code (or same name), one row per room, each with its quantity: it is imported as one item. Same for conditions: e.g. 300 New and 20 Used of the same item on two rows become one item with New 300 · Used 20.
                 </div>
                 <div className={`mt-3 text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
                   <span className="font-semibold">itemtype</span> (and optional <span className="font-semibold">subtype</span>) used in {site.name}:{" "}
@@ -361,7 +387,7 @@ export default function UploadInventoryExcelClient({
             </div>
           </form>
 
-          {validRows.length > 0 && (
+          {enrichedValidRows.length > 0 && (
             <form action={confirmAction} className={dark
               ? "mt-4 rounded-3xl border border-emerald-500/20 bg-emerald-500/10 p-5"
               : "mt-4 rounded-3xl border border-[#d6e9d8] bg-[#f7fcf8] p-5"
@@ -375,7 +401,9 @@ export default function UploadInventoryExcelClient({
                   </div>
                   <div className={dark ? "mt-1 text-xs text-slate-300" : "mt-1 text-xs text-[#5b564d]"}>
                     {validCount} valid · {invalidCount} invalid / skipped
-                    {entityRows.size > 0 && ` · ${entityRows.size} item${entityRows.size > 1 ? "s" : ""} will have entities generated`}
+                    {removedRows.size > 0 && ` · ${removedRows.size} removed`}
+                    {itemCount !== validCount && ` · imports as ${itemCount} item${itemCount === 1 ? "" : "s"}`}
+                    {enrichedValidRows.some((r) => r.createEntities) && ` · ${enrichedValidRows.filter((r) => r.createEntities).length} row${enrichedValidRows.filter((r) => r.createEntities).length > 1 ? "s" : ""} will have entities generated`}
                   </div>
                 </div>
                 <ConfirmSubmitButton dark={dark} />
@@ -447,9 +475,15 @@ export default function UploadInventoryExcelClient({
             ? "mt-6 overflow-hidden rounded-3xl border border-white/10 bg-white/5"
             : "mt-6 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
           }>
-            <div className={`flex items-center gap-6 px-5 py-3 text-xs ${dark ? "border-b border-white/10 text-slate-400" : "border-b border-slate-100 text-[#5b564d]"}`}>
+            <div className={`flex flex-wrap items-center gap-x-6 gap-y-1 px-5 py-3 text-xs ${dark ? "border-b border-white/10 text-slate-400" : "border-b border-slate-100 text-[#5b564d]"}`}>
               <span className="font-semibold">Create Entities column:</span>
               <span>Tick to auto-generate individual sub-codes per quantity. Leave unticked for bulk items like clamps.</span>
+              <span>✕ removes a row from this import (the file is not changed).</span>
+              {removedRows.size > 0 && (
+                <button type="button" onClick={() => setRemovedRows(new Set())} className="font-semibold text-sky-600 underline">
+                  Restore {removedRows.size} removed row{removedRows.size === 1 ? "" : "s"}
+                </button>
+              )}
             </div>
 
             <div className="overflow-x-auto">
@@ -464,18 +498,23 @@ export default function UploadInventoryExcelClient({
                     <th className="px-5 py-3 font-medium">Condition</th>
                     <th className="px-5 py-3 font-medium text-center">Create Entities</th>
                     <th className="px-5 py-3 font-medium text-right">Status</th>
+                    <th className="px-3 py-3" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-500/10">
-                  {previewRows.map((row, idx) => {
-                    const canHaveEntities = !row.error && !row.uncountable && Number(row.quantity) > 0;
+                  {previewRows.map((row) => {
+                    const removed = removedRows.has(row.rowNumber);
+                    const canHaveEntities = !row.error && !removed && !row.uncountable && Number(row.quantity) > 0;
+                    const merged = !row.error && row.mergeKey ? mergeInfo.get(row.mergeKey) : undefined;
 
                     return (
                       <tr
                         key={row.rowNumber}
-                        className={row.error
+                        className={removed
+                          ? "opacity-40 line-through"
+                          : row.error
                           ? (dark ? "bg-red-500/5" : "bg-red-50")
-                          : entityRows.has(idx)
+                          : entityRows.has(row.rowNumber)
                           ? (dark ? "bg-emerald-500/5" : "bg-emerald-50/60")
                           : ""
                         }
@@ -486,6 +525,14 @@ export default function UploadInventoryExcelClient({
                         </td>
                         <td className={`px-5 py-3 font-semibold ${dark ? "text-slate-100" : "text-[#1a1814]"}`}>
                           {row.name || "-"}
+                          {row.location && (
+                            <div className="mt-0.5 text-[11px] font-normal opacity-60">Location: {row.location}</div>
+                          )}
+                          {merged && merged.rows > 1 && !removed && (
+                            <div className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${dark ? "bg-violet-500/15 text-violet-300" : "bg-violet-50 text-violet-700"}`}>
+                              One item · {merged.rows} rows · {merged.total} total
+                            </div>
+                          )}
                         </td>
                         <td className="px-5 py-3 font-mono text-xs opacity-70">{row.itemCode}</td>
                         <td className="px-5 py-3 text-center">
@@ -503,12 +550,12 @@ export default function UploadInventoryExcelClient({
                             <label className="inline-flex cursor-pointer items-center gap-2">
                               <input
                                 type="checkbox"
-                                checked={entityRows.has(idx)}
-                                onChange={() => toggleEntity(idx)}
+                                checked={entityRows.has(row.rowNumber)}
+                                onChange={() => toggleEntity(row.rowNumber)}
                                 title={`Create entities for ${row.name}`}
                                 className="h-4 w-4 cursor-pointer accent-emerald-500"
                               />
-                              {entityRows.has(idx) && (
+                              {entityRows.has(row.rowNumber) && (
                                 <span className="text-[10px] font-bold text-emerald-500">
                                   ×{row.quantity}
                                 </span>
@@ -518,8 +565,17 @@ export default function UploadInventoryExcelClient({
                             <span className="text-xs opacity-25">—</span>
                           )}
                         </td>
-                        <td className={`px-5 py-3 text-right font-semibold ${row.error ? "text-red-500" : "text-emerald-500"}`}>
-                          {row.error ?? "OK"}
+                        <td className={`px-5 py-3 text-right font-semibold ${removed ? "opacity-60" : row.error ? "text-red-500" : "text-emerald-500"}`}>
+                          {removed ? "Removed" : row.error ?? "OK"}
+                        </td>
+                        <td className="px-3 py-3 text-right no-underline">
+                          {!row.error && !removed && (
+                            <button type="button" onClick={() => removeRow(row.rowNumber)}
+                              title={`Don't import row ${row.rowNumber}`} aria-label={`Remove row ${row.rowNumber} from the import`}
+                              className={`rounded-lg p-1.5 ${dark ? "text-slate-500 hover:bg-white/5 hover:text-rose-400" : "text-[#8b857c] hover:bg-rose-50 hover:text-rose-600"}`}>
+                              ✕
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );

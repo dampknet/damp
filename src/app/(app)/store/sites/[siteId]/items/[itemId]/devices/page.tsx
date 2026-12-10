@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentProfile } from "@/lib/auth";
 import DeviceManagementClient from "./DeviceManagementClient";
+import { warehouseRooms } from "@/lib/rooms-db";
 
 export default async function DeviceManagementPage({
   params,
@@ -33,6 +34,7 @@ export default async function DeviceManagementPage({
   return (
     <DeviceManagementClient
       item={item as any}
+      rooms={await warehouseRooms(siteId)}
       canEdit={canEdit}
       role={role}
     />

@@ -2,7 +2,7 @@
 
 import Breadcrumbs from "@/components/Breadcrumbs";
 import Link from "next/link";
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { useThemeMode } from "@/context/ThemeContext";
 import { Html5QrcodeScanner } from "html5-qrcode";
@@ -14,7 +14,12 @@ type InstanceRow = {
   entityCode: string;
   condition:  string;
   status:     string;
+  location?:  string | null;
 };
+
+// Rooms of the warehouse holding an item counted by quantity (location null = no location set).
+type RoomRow = { location: string | null; quantity: number | null };
+const ANY_ROOM = "*";
 
 type ItemRow = {
   id:           string;
@@ -29,6 +34,9 @@ type ItemRow = {
   status:       string;
   condition:    string;
   instances:    InstanceRow[];
+  rooms:        RoomRow[];
+  // Items counted by quantity: stock per condition (e.g. New 300, Used 20, Faulty 2)
+  conditionParts?: { condition: string; quantity: number | null }[];
 };
 
 type BucketEntry = {
@@ -45,6 +53,8 @@ type BucketEntry = {
   bulkCondition?: string;
   availableQty?: number | null;
   unit?:        string | null;
+  // Items counted by quantity: room to take from ("*" = any room, "" = stock with no location)
+  fromRoom?:    string;
   // undefined = not chosen yet (filled from "Send all items to"); OTHER_DEST = typed place
   destinationSiteId?: string;
   destinationOther?:  string;
@@ -123,7 +133,10 @@ function conditionColor(c: string) {
 
 export default function IssueInventoryItemClient({
   site, items, destinations, otherPlaces, canBackdate, today, action, codeSegments, sitePrefixes,
+  authorizers = [], selfAuthorizer = null,
 }: {
+  authorizers?:    { id: string; name: string }[];   // who may authorize requests at this warehouse
+  selfAuthorizer?: string | null;                    // your name, when you may authorize here yourself
   site:         { id: string; name: string; location: string | null };
   items:        ItemRow[];
   destinations: Destination[];
@@ -159,9 +172,16 @@ export default function IssueInventoryItemClient({
   // Newly added rows start with the "Send all items to" destination.
   useEffect(() => {
     if (bucket.some((b) => b.destinationSiteId === undefined)) {
-      setBucket((prev) => prev.map((b) => b.destinationSiteId === undefined
-        ? { ...b, destinationSiteId: defaultDest.siteId, destinationOther: defaultDest.other }
-        : b));
+      setBucket((prev) => prev.map((b) => {
+        if (b.destinationSiteId !== undefined) return b;
+        // Start from a usable condition that has stock (never Faulty unless that is all there is).
+        const parts = itemsRef.current.find((i) => i.id === b.id)?.conditionParts ?? [];
+        const has   = (c?: string) => parts.some((p) => p.condition === c && (p.quantity ?? 0) > 0);
+        const cond  = !b.isBulk || parts.length < 2 || (has(b.bulkCondition) && b.bulkCondition !== "FAULTY")
+          ? b.bulkCondition
+          : parts.find((p) => p.condition !== "FAULTY" && (p.quantity ?? 0) > 0)?.condition ?? b.bulkCondition;
+        return { ...b, bulkCondition: cond, destinationSiteId: defaultDest.siteId, destinationOther: defaultDest.other };
+      }));
     }
   }, [bucket, defaultDest]);
 
@@ -176,7 +196,7 @@ export default function IssueInventoryItemClient({
   // ── Draft: keep the bucket and typed details in this browser until the issue goes through ──
   // (so an inactivity sign-out or a closed tab doesn't lose a half-finished issue)
   const DRAFT_KEY   = `kims:issue-draft:${site.id}`;
-  const DRAFT_FIELDS = ["requesterName", "requesterContact", "department", "authorizedBy", "purpose", "issueDate"];
+  const DRAFT_FIELDS = ["requesterName", "requesterContact", "department", "authorizedBy", "authorizerId", "purpose", "issueDate"];
   const formRef     = useRef<HTMLFormElement>(null);
   const draftReady  = useRef(false);
   const [restoredAt,   setRestoredAt]   = useState<number | null>(null);
@@ -243,6 +263,30 @@ export default function IssueInventoryItemClient({
 
   const missingDestinations = bucket.filter((b) =>
     !b.destinationSiteId || (b.destinationSiteId === OTHER_DEST && !(b.destinationOther ?? "").trim()));
+
+  // ── Rooms: items counted by quantity are taken out of a room of the warehouse ──
+  const itemById  = new Map(items.map((i) => [i.id, i]));
+  const roomsFor  = (b: BucketEntry): RoomRow[] => (b.uncountable || b.tracked ? [] : itemById.get(b.id)?.rooms ?? []);
+  const roomLimit = (b: BucketEntry): number | null => {
+    const pick = b.fromRoom ?? ANY_ROOM;
+    if (pick === ANY_ROOM || roomsFor(b).length === 0) return null;
+    return roomsFor(b).find((r) => (r.location ?? "") === pick)?.quantity ?? 0;
+  };
+  const tooManyFromRoom = bucket.filter((b) => { const lim = roomLimit(b); return lim !== null && b.quantity > lim; });
+
+  // ── Conditions: items counted by quantity are taken from one condition (New, Used, …) ──
+  const condPartsFor = (b: BucketEntry) => (b.isBulk && !b.uncountable && !b.tracked ? itemById.get(b.id)?.conditionParts ?? [] : []);
+  const condLimit = (b: BucketEntry): number | null => {
+    const parts = condPartsFor(b);
+    if (parts.length < 2) return null;
+    return parts.find((p) => p.condition === b.bulkCondition)?.quantity ?? 0;
+  };
+  const tooManyFromCondition = bucket.filter((b) => { const lim = condLimit(b); return lim !== null && b.quantity > lim; });
+  const faultyRows = bucket.filter((b) => (b.isBulk ? b.bulkCondition === "FAULTY" : b.conditions.some((c) => c.condition === "FAULTY")));
+  const setRowCondition = (id: string, condition: string) =>
+    setBucket((prev) => prev.map((b) => (b.id === id ? { ...b, bulkCondition: condition } : b)));
+  const setRowRoom = (id: string, room: string) =>
+    setBucket((prev) => prev.map((b) => (b.id === id ? { ...b, fromRoom: room } : b)));
   useEffect(() => { itemsRef.current  = items;  }, [items]);
 
   const scanBuffer    = useRef("");
@@ -416,6 +460,73 @@ export default function IssueInventoryItemClient({
     }
   }, [isCameraActive, handleScanMatch]);
 
+  // Add a whole item (not a specific unit) to the bucket.
+  const addBulkItem = (item: ItemRow) => {
+    if (bucketRef.current.some((b) => b.id === item.id)) {
+      alert(`${item.name} is already in your bucket.`);
+      return;
+    }
+    setBucket((prev) => [...prev, {
+      id:            item.id,
+      name:          item.name,
+      itemType:      item.itemType,
+      tracked:       item.tracked,
+      quantity:      1,
+      entityCodes:   [],
+      conditions:    [],
+      returnable:    false,
+      isBulk:        true,
+      bulkCondition: item.condition,
+      uncountable:   item.uncountable,
+      availableQty:  item.uncountable ? null : item.quantity,
+      unit:          item.unit,
+    }]);
+  };
+
+  // ── Live search: suggestions while typing (codes match with or without dashes) ──
+  const [searchText, setSearchText] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [highlight,  setHighlight]  = useState(0);
+  type Suggestion =
+    | { kind: "unit"; key: string; item: ItemRow; unit: InstanceRow; disabled: string | null }
+    | { kind: "item"; key: string; item: ItemRow; disabled: string | null };
+  const suggestions = useMemo<Suggestion[]>(() => {
+    const raw = searchText.trim().toLowerCase();
+    if (raw.length < 2) return [];
+    const flat  = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const q     = flat(raw);
+    const inBucketUnit = new Set(bucket.flatMap((b) => b.entityCodes));
+    const inBucketItem = new Set(bucket.filter((b) => b.isBulk).map((b) => b.id));
+    const out: (Suggestion & { rank: number })[] = [];
+    for (const item of items) {
+      const code = item.itemCode ? flat(item.itemCode) : "";
+      const nameHit = item.name.toLowerCase().includes(raw);
+      const codeHit = !!q && !!code && code.includes(q);
+      if (nameHit || codeHit) {
+        const out0 = !item.uncountable && item.quantity <= 0;
+        out.push({ kind: "item", key: "i" + item.id, item, rank: codeHit && code.startsWith(q) ? 0 : codeHit ? 1 : 2,
+          disabled: inBucketItem.has(item.id) ? "in bucket" : out0 ? "out of stock" : null });
+      }
+      for (const unit of item.instances) {
+        const uc = flat(unit.entityCode);
+        if (q && uc.includes(q)) {
+          out.push({ kind: "unit", key: "u" + unit.id, item, unit, rank: uc.startsWith(q) ? 0 : 1,
+            disabled: inBucketUnit.has(unit.entityCode) ? "in bucket" : null });
+        }
+      }
+    }
+    return out.sort((a, b) => a.rank - b.rank || (a.disabled ? 1 : 0) - (b.disabled ? 1 : 0)).slice(0, 12);
+  }, [searchText, items, bucket]);
+
+  const pickSuggestion = (sg: Suggestion) => {
+    if (sg.disabled) return;
+    if (sg.kind === "unit") handleScanMatch(sg.unit.entityCode);
+    else addBulkItem(sg.item);
+    setSearchText("");
+    setSearchOpen(false);
+    setHighlight(0);
+  };
+
   const doSearch = (val: string) => {
     const currentItems  = itemsRef.current;
     const currentBucket = bucketRef.current;
@@ -511,7 +622,7 @@ export default function IssueInventoryItemClient({
           } />
 
           <div className="flex flex-col gap-3">
-            <Breadcrumbs className="mb-1" items={[{ label: "Store", href: "/store" }, { label: site.name, href: `/store/sites/${site.id}` }, { label: "Issue Items" }]} />
+            <Breadcrumbs className="mb-1" items={[{ label: "Store", href: "/store" }, { label: site.name, href: `/store/sites/${site.id}` }, { label: "Request Items" }]} />
 
             <div className="flex items-center justify-between">
               <div className={dark
@@ -519,7 +630,7 @@ export default function IssueInventoryItemClient({
                 : "inline-flex w-fit items-center gap-2 rounded-full border border-[#eadfce] bg-[#fcfaf6] px-3 py-1 text-[11px] font-bold uppercase tracking-[0.18em] text-[#c8611a]"
               }>
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                Issue Smart Bucket
+                Request Smart Bucket
               </div>
               <div className="flex items-center gap-3">
                 {isSearching && (
@@ -539,7 +650,7 @@ export default function IssueInventoryItemClient({
             ? "mt-5 text-3xl font-semibold tracking-tight text-slate-100 md:text-4xl"
             : "mt-5 text-3xl font-semibold tracking-tight text-[#1a1814] md:text-4xl"
           }>
-            Issue Inventory Items
+            Request Items
           </h1>
           <p className={dark ? "mt-2 text-sm text-slate-500" : "mt-2 text-sm text-[#8b857c]"}>
             Scan barcodes — entity codes pull specific units, item codes pull bulk items.
@@ -559,7 +670,7 @@ export default function IssueInventoryItemClient({
               : "mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-800"
             }>
               <span suppressHydrationWarning>
-                Restored your unfinished issue from {new Date(restoredAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
+                Restored your unfinished request from {new Date(restoredAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
                 {droppedUnits > 0 && ` ${droppedUnits} unit${droppedUnits === 1 ? " is" : "s are"} no longer available and ${droppedUnits === 1 ? "was" : "were"} removed.`}
               </span>
               <button type="button" onClick={discardDraft} className="font-semibold underline">Discard and start fresh</button>
@@ -604,7 +715,7 @@ export default function IssueInventoryItemClient({
                   <th className="px-6 py-4 text-center">Units / Type</th>
                   <th className="px-6 py-4 text-center">Condition</th>
                   <th className="px-6 py-4 text-center">Qty</th>
-                  <th className="px-6 py-4 text-center">Return Date</th>
+                  <th className="px-6 py-4 text-center">Returnable</th>
                   <th className="px-4 py-4 text-center">Destination</th>
                   <th className="px-6 py-4" />
                 </tr>
@@ -630,6 +741,30 @@ export default function IssueInventoryItemClient({
                       {b.isBulk && b.availableQty !== null && b.availableQty !== undefined && (
                         <div className="mt-0.5 text-[10px] text-slate-500">{b.availableQty} {b.unit || "pcs"} available</div>
                       )}
+                      {(() => {
+                        const rooms = roomsFor(b);
+                        if (rooms.length === 0) return null;
+                        if (rooms.length === 1) {
+                          return <div className={`mt-1 text-[10px] font-semibold ${dark ? "text-violet-300" : "text-violet-700"}`}>From: {rooms[0].location ?? "No location"}</div>;
+                        }
+                        const over = tooManyFromRoom.includes(b);
+                        return (
+                          <label data-noscan className={`mt-1 flex items-center gap-1.5 text-[10px] font-semibold ${dark ? "text-violet-300" : "text-violet-700"}`}>
+                            From
+                            <select value={b.fromRoom ?? ANY_ROOM} onChange={(e) => setRowRoom(b.id, e.target.value)}
+                              aria-label={`Room to take ${b.name} from`}
+                              className={`max-w-[190px] rounded-lg border px-1.5 py-1 text-[11px] outline-none ${
+                                over ? "border-rose-500" : dark ? "border-white/10" : "border-[#ddd5c9]"} ${dark ? "bg-[#101720] text-slate-100" : "bg-white text-slate-900"}`}>
+                              <option value={ANY_ROOM}>Any room (fullest first)</option>
+                              {rooms.map((r) => (
+                                <option key={r.location ?? ""} value={r.location ?? ""}>
+                                  {r.location ?? "No location"} ({r.quantity ?? 0} left)
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        );
+                      })()}
                     </td>
 
                     <td className="px-6 py-4">
@@ -645,6 +780,10 @@ export default function IssueInventoryItemClient({
                             <span key={c.code}
                               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-black text-white ${conditionColor(c.condition)}`}>
                               <span className="font-mono">{c.code}</span>
+                              {(() => {
+                                const room = itemById.get(b.id)?.instances.find((x) => x.entityCode === c.code)?.location;
+                                return room ? <span className="font-semibold opacity-80">· {room}</span> : null;
+                              })()}
                               <button type="button" title={`Remove ${c.code}`}
                                 onClick={() => {
                                   const filtered = b.conditions.filter((x) => x.code !== c.code);
@@ -662,7 +801,18 @@ export default function IssueInventoryItemClient({
                     </td>
 
                     <td className="px-6 py-4 text-center">
-                      {b.isBulk ? (
+                      {b.isBulk && condPartsFor(b).length > 1 ? (
+                        <select data-noscan value={b.bulkCondition ?? ""} onChange={(e) => setRowCondition(b.id, e.target.value)}
+                          aria-label={`Condition of ${b.name} to take`}
+                          className={`rounded-lg border px-1.5 py-1 text-[11px] font-bold outline-none ${
+                            tooManyFromCondition.includes(b) ? "border-rose-500" : dark ? "border-white/10" : "border-[#ddd5c9]"} ${dark ? "bg-[#101720] text-slate-100" : "bg-white text-slate-900"}`}>
+                          {condPartsFor(b).map((p) => (
+                            <option key={p.condition} value={p.condition}>
+                              {p.condition === "FAULTY" ? "FAULTY (for repair)" : p.condition} ({p.quantity ?? 0})
+                            </option>
+                          ))}
+                        </select>
+                      ) : b.isBulk ? (
                         <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-black text-white ${conditionColor(b.bulkCondition ?? "USED")}`}>
                           {b.bulkCondition ?? "USED"}
                         </span>
@@ -681,7 +831,7 @@ export default function IssueInventoryItemClient({
                     <td className="px-6 py-4 text-center">
                       {b.isBulk || !b.tracked ? (
                         <input type="number" min="1"
-                          max={b.availableQty ?? undefined}
+                          max={Math.min(roomLimit(b) ?? Infinity, condLimit(b) ?? Infinity, b.availableQty ?? Infinity) === Infinity ? undefined : Math.min(roomLimit(b) ?? Infinity, condLimit(b) ?? Infinity, b.availableQty ?? Infinity)}
                           value={b.quantity}
                           title="Quantity" aria-label="Quantity"
                           onChange={(e) =>
@@ -741,26 +891,73 @@ export default function IssueInventoryItemClient({
             <div className={dark ? "mb-1 text-xs font-medium text-slate-400" : "mb-1 text-xs font-medium text-gray-600"}>
               Search by item code, entity code or name
             </div>
-            <div className="flex gap-2">
-              <input
-                id="item-code-search"
-                placeholder="e.g. KNET-ACCESS-007, KNET-EQUIP-004-01, or lock nuts..."
-                className={`flex-1 rounded-xl border px-3 py-2.5 text-sm outline-none ${
-                  dark ? "border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500" : "border-[#ddd5c9] bg-white placeholder:text-slate-400"
-                }`}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    const val = (e.target as HTMLInputElement).value.trim();
-                    if (val) { doSearch(val); (e.target as HTMLInputElement).value = ""; }
-                  }
-                }}
-              />
+            <div data-noscan className="relative flex gap-2">
+              <div className="relative flex-1">
+                <input
+                  id="item-code-search"
+                  autoComplete="off"
+                  value={searchText}
+                  role="combobox"
+                  aria-expanded={searchOpen && suggestions.length > 0}
+                  aria-controls="item-search-list"
+                  placeholder="Start typing: e.g. knet-equip-003, KNET-EQUIP-004-01, or lock nuts..."
+                  className={`w-full rounded-xl border px-3 py-2.5 text-sm outline-none ${
+                    dark ? "border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500" : "border-[#ddd5c9] bg-white placeholder:text-slate-400"
+                  }`}
+                  onChange={(e) => { setSearchText(e.target.value); setSearchOpen(true); setHighlight(0); }}
+                  onFocus={() => setSearchOpen(true)}
+                  onBlur={() => setTimeout(() => setSearchOpen(false), 150)}
+                  onKeyDown={(e) => {
+                    const open = searchOpen && suggestions.length > 0;
+                    if (e.key === "ArrowDown" && open) { e.preventDefault(); setHighlight((h) => Math.min(h + 1, suggestions.length - 1)); }
+                    else if (e.key === "ArrowUp" && open) { e.preventDefault(); setHighlight((h) => Math.max(h - 1, 0)); }
+                    else if (e.key === "Escape") { setSearchOpen(false); }
+                    else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const val = searchText.trim();
+                      if (!val) return;
+                      // A full code typed (or scanned) into the box: add it directly, as before.
+                      const exact = suggestions.find((sg) => !sg.disabled && (
+                        sg.kind === "unit" ? matchCode(val, sg.unit.entityCode) : !!sg.item.itemCode && matchCode(val, sg.item.itemCode)));
+                      if (exact) pickSuggestion(exact);
+                      else if (open && suggestions[highlight] && !suggestions[highlight].disabled) pickSuggestion(suggestions[highlight]);
+                      else { doSearch(val); setSearchText(""); setSearchOpen(false); }
+                    }
+                  }}
+                />
+                {searchOpen && suggestions.length > 0 && (
+                  <ul id="item-search-list" role="listbox"
+                    className={`absolute left-0 right-0 top-full z-30 mt-1 max-h-80 overflow-y-auto rounded-xl border shadow-xl ${
+                      dark ? "border-white/10 bg-[#101720]" : "border-[#e0dbd2] bg-white"}`}>
+                    {suggestions.map((sg, i) => (
+                      <li key={sg.key} role="option" aria-selected={i === highlight} aria-disabled={!!sg.disabled}
+                        onMouseDown={(e) => { e.preventDefault(); pickSuggestion(sg); }}
+                        onMouseEnter={() => setHighlight(i)}
+                        className={`flex items-center justify-between gap-3 px-3 py-2 text-sm ${
+                          sg.disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer"} ${
+                          i === highlight && !sg.disabled ? (dark ? "bg-white/10" : "bg-[#f5f2ed]") : ""}`}>
+                        <span className="min-w-0">
+                          <span className={`block truncate font-semibold ${dark ? "text-slate-100" : "text-[#1a1814]"}`}>
+                            {sg.item.name}{sg.kind === "unit" ? " · unit" : ""}
+                          </span>
+                          <span className={`block truncate font-mono text-[11px] ${dark ? "text-slate-400" : "text-[#8b857c]"}`}>
+                            {sg.kind === "unit" ? sg.unit.entityCode : sg.item.itemCode ?? "no code"}
+                          </span>
+                        </span>
+                        <span className={`shrink-0 text-right text-[11px] ${dark ? "text-slate-400" : "text-[#6b655d]"}`}>
+                          {sg.disabled ? sg.disabled
+                            : sg.kind === "unit" ? sg.unit.condition
+                            : `${sg.item.condition} · ${sg.item.uncountable ? "N/A" : `${sg.item.quantity} ${sg.item.unit || "pcs"} left`}`}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
               <button type="button"
                 onClick={() => {
-                  const input = document.getElementById("item-code-search") as HTMLInputElement;
-                  const val   = input?.value.trim();
-                  if (val) { doSearch(val); if (input) input.value = ""; }
+                  const val = searchText.trim();
+                  if (val) { doSearch(val); setSearchText(""); setSearchOpen(false); }
                 }}
                 className="rounded-xl bg-sky-500 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-600"
               >
@@ -849,10 +1046,38 @@ export default function IssueInventoryItemClient({
               </div>
               <div className="grid gap-4 md:grid-cols-2">
                 <Field label="Authorized By" dark={dark}>
-                  <input name="authorizedBy" required placeholder="Approving Officer" title="Authorized By" className={inputCls} />
+                  {selfAuthorizer ? (
+                    <>
+                      <div className={dark
+                        ? "rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-sm font-semibold text-emerald-300"
+                        : "rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-800"}>
+                        {selfAuthorizer} (you)
+                      </div>
+                      <div className={dark ? "mt-1 text-[11px] text-slate-500" : "mt-1 text-[11px] text-[#8b857c]"}>
+                        You can authorize at this warehouse, so this request is approved automatically.
+                      </div>
+                    </>
+                  ) : authorizers.length ? (
+                    <>
+                      <select name="authorizerId" required defaultValue="" title="Authorized By" className={inputCls}>
+                        <option value="" disabled>Choose the authorizer…</option>
+                        {authorizers.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                      </select>
+                      <div className={dark ? "mt-1 text-[11px] text-slate-500" : "mt-1 text-[11px] text-[#8b857c]"}>
+                        They get an email to approve. You don&apos;t have to wait — the items can go straight away.
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <input name="authorizedBy" required placeholder="Approving Officer" title="Authorized By" className={inputCls} />
+                      <div className={dark ? "mt-1 text-[11px] text-amber-300" : "mt-1 text-[11px] text-amber-700"}>
+                        No authorizers are set up for this warehouse yet, so type the name.
+                      </div>
+                    </>
+                  )}
                 </Field>
                 {canBackdate && (
-                  <Field label="Issue date (master admin)" dark={dark}>
+                  <Field label="Request date (master admin)" dark={dark}>
                     <input type="date" name="issueDate" defaultValue={today} max={today} min="2020-01-01" required
                       title="Issue date" className={inputCls} />
                     <div className={dark ? "mt-1 text-[11px] text-slate-500" : "mt-1 text-[11px] text-[#8b857c]"}>
@@ -863,7 +1088,7 @@ export default function IssueInventoryItemClient({
               </div>
               <div className="mt-4">
                 <Field label="Purpose" dark={dark}>
-                  <textarea name="purpose" rows={4} required placeholder="Reason for issue..." title="Purpose" className={inputCls} />
+                  <textarea name="purpose" rows={4} required placeholder="Reason for request..." title="Purpose" className={inputCls} />
                 </Field>
               </div>
             </section>
@@ -878,6 +1103,14 @@ export default function IssueInventoryItemClient({
                   } else if (missingDestinations.length > 0) {
                     e.preventDefault();
                     alert(`Choose a destination for:\n\n${missingDestinations.map((b) => `• ${b.name}`).join("\n")}`);
+                  } else if (tooManyFromRoom.length > 0) {
+                    e.preventDefault();
+                    alert(`Not enough in the chosen room:\n\n${tooManyFromRoom.map((b) => `• ${b.name}: ${roomLimit(b)} left in ${b.fromRoom || "No location"}`).join("\n")}\n\nLower the quantity or choose "Any room".`);
+                  } else if (tooManyFromCondition.length > 0) {
+                    e.preventDefault();
+                    alert(`Not enough in the chosen condition:\n\n${tooManyFromCondition.map((b) => `• ${b.name}: ${condLimit(b)} ${b.bulkCondition} left`).join("\n")}\n\nLower the quantity or choose another condition.`);
+                  } else if (faultyRows.length > 0 && !confirm(`These are FAULTY:\n\n${faultyRows.map((b) => `• ${b.name}`).join("\n")}\n\nOnly send faulty stock on purpose (e.g. for repair). Continue?`)) {
+                    e.preventDefault();
                   }
                 }}
                 className={dark
@@ -891,7 +1124,7 @@ export default function IssueInventoryItemClient({
                     Processing…
                   </>
                 ) : (
-                  `Process Issue (${bucket.reduce((acc, b) => acc + b.quantity, 0)} units)`
+                  `Request Items (${bucket.reduce((acc, b) => acc + b.quantity, 0)} units)`
                 )}
               </button>
               <Link href={`/store/sites/${site.id}`} className={dark

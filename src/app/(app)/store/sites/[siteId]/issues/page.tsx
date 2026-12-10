@@ -107,8 +107,15 @@ export default async function SiteIssueLogPage({
     groupMap.get(key)!.push(issue);
   }
 
+  // Approval status per waybill (waybills from before approvals have none).
+  const approvalOf = new Map((await prisma.issueRequest.findMany({
+    where:  { groupId: { in: [...groupMap.keys()] } },
+    select: { groupId: true, status: true },
+  })).map((r) => [r.groupId, r.status]));
+
   const trips = Array.from(groupMap.entries()).map(([groupId, issues]) => ({
     groupId,
+    approval:       approvalOf.get(groupId) ?? null,
     takenBy:        issues[0].takenBy,
     takenByContact: issues[0].takenByContact,
     authorizedBy:   issues[0].authorizedBy,

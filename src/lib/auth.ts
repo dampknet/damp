@@ -38,6 +38,8 @@ const loadProfile = cache(async () => {
       storeAccess:        true,
       allStores:          true,
       storeAccessList:    { select: { inventorySiteId: true, level: true } },
+      canAuthorize:       true,
+      isLogisticsOfficer: true,
       passwordHash:       true,
       createdAt:          true,
       updatedAt:          true,

@@ -97,6 +97,9 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
     return [...m.entries()].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
   }, [items, categoryFilter]);
 
+  // The Location column only shows in a warehouse where at least one item has a location.
+  const showLocation = useMemo(() => (items as any[]).some((i) => !!i.roomsText), [items]);
+
   const filteredItems = useMemo(() => {
     const qLow = q.toLowerCase().trim();
     return items.filter((item: any) => {
@@ -104,6 +107,7 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
         item.name,
         item.description,
         item.itemCode,
+        item.roomsText,
         item.typeLabel,
         item.manufacturer,
         item.model,
@@ -113,7 +117,10 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
       ].some((val: string | null | undefined) => val?.toLowerCase().includes(qLow));
 
       const matchesCategory  = (!categoryFilter || item.typeId === categoryFilter) && (!subTypeFilter || item.subTypeId === subTypeFilter);
-      const matchesCondition = !conditionFilter || item.condition === conditionFilter;
+      // An item matches a condition if any of its stock is in that condition.
+      const matchesCondition = !conditionFilter || (item.conditionParts?.length
+        ? item.conditionParts.some((p: { condition: string }) => p.condition === conditionFilter)
+        : item.condition === conditionFilter);
       const matchesStatus    = !statusFilter    || item.status    === statusFilter;
 
       return matchesQ && matchesCategory && matchesCondition && matchesStatus;
@@ -134,11 +141,14 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
     Description:  item.description ?? "",
     Category:     item.typeLabel,
     "Item Code":  item.itemCode ?? "",
+    ...(showLocation ? { Location: item.roomsText ?? "" } : {}),
     Manufacturer: item.manufacturer ?? "",
     Model:        item.model ?? "",
     Qty:          item.uncountable ? "N/A" : item.quantity,
     Unit:         item.unit ?? "",
-    Condition:    item.condition ?? "NEW",
+    Condition:    item.conditionParts?.length > 1
+      ? item.conditionParts.map((p: { condition: string; quantity: number | null }) => `${p.condition} ${p.quantity ?? ""}`.trim()).join(", ")
+      : item.conditionParts?.[0]?.condition ?? item.condition ?? "NEW",
     Status:       item.status,
   }));
 
@@ -218,7 +228,7 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
                 <>
                   <Link href={`/store/sites/${site.id}/issue`}
                     className={dark ? "rounded-xl bg-orange-600 px-4 py-2 text-sm font-semibold text-white" : "rounded-xl bg-[#c8611a] px-4 py-2 text-sm font-semibold text-white"}>
-                    Issue Item
+                    Request Items
                   </Link>
                   <Link href={`/store/sites/${site.id}/restock`}
                     className={dark ? "rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white" : "rounded-xl bg-[#2a7d52] px-4 py-2 text-sm font-semibold text-white"}>
@@ -258,7 +268,7 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
               <input
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="Search name, code, manufacturer, model, entity code…"
+                placeholder={showLocation ? "Search name, code, location, manufacturer, model, entity code…" : "Search name, code, manufacturer, model, entity code…"}
                 title="Search inventory"
                 className={dark
                   ? "w-full bg-transparent text-sm text-slate-100 outline-none placeholder:text-slate-500"
@@ -296,6 +306,7 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
               { key: "Description",  label: "Description"  },
               { key: "Category",     label: "Category"     },
               { key: "Item Code",    label: "Item Code"    },
+              ...(showLocation ? [{ key: "Location", label: "Location" }] : []),
               { key: "Manufacturer", label: "Manufacturer" },
               { key: "Model",        label: "Model"        },
               { key: "Qty",          label: "Qty"          },
@@ -369,6 +380,8 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
 
                   <th className="px-4 py-3">Item Code</th>
 
+                  {showLocation && <th className="px-4 py-3">Location</th>}
+
                   <th className="px-4 py-3 text-center">Quantity</th>
 
                   <th className="px-4 py-3 text-right">
@@ -393,7 +406,7 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
               <tbody className={dark ? "divide-y divide-white/8" : "divide-y divide-[#eee7dd]"}>
                 {filteredItems.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className={dark
+                    <td colSpan={showLocation ? 8 : 7} className={dark
                       ? "px-5 py-12 text-center text-slate-500"
                       : "px-5 py-12 text-center text-[#8b857c]"
                     }>
@@ -446,6 +459,29 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
                       {item.itemCode || "—"}
                     </td>
 
+                    {showLocation && (
+                      <td className={dark ? "max-w-[14rem] whitespace-normal break-words px-4 py-3 text-xs font-semibold text-slate-300" : "max-w-[14rem] whitespace-normal break-words px-4 py-3 text-xs font-semibold text-[#5d584f]"}>
+                        {!item.roomsText ? (
+                          <span className={dark ? "font-normal text-slate-600" : "font-normal text-[#b0a79b]"}>-</span>
+                        ) : item.roomParts.length === 1 ? (
+                          item.roomsText
+                        ) : (
+                          <div className="flex flex-col gap-0.5">
+                            {item.roomParts.map((p: { location: string | null; quantity: number | null }) => (
+                              <span key={p.location ?? ""} className="break-words">
+                                <span className={p.location ? "" : dark ? "font-normal italic text-slate-500" : "font-normal italic text-[#8b857c]"}>
+                                  {p.location ?? "No location"}
+                                </span>
+                                {p.quantity != null && (
+                                  <span className={dark ? "ml-1 font-mono text-slate-500" : "ml-1 font-mono text-[#8b857c]"}>{p.quantity}</span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                    )}
+
                     <td className="px-4 py-3 text-center">
                       {item.uncountable ? (
                         <span className={dark ? "text-xs italic text-slate-500" : "text-xs italic text-[#8b857c]"}>N/A</span>
@@ -460,9 +496,19 @@ export default function InventorySiteClient({ role, canEdit, site, summary, item
                     </td>
 
                     <td className="px-4 py-3 text-right">
-                      <span className={conditionBadge(item.condition, dark)}>
-                        {item.condition || "NEW"}
-                      </span>
+                      {item.conditionParts?.length > 1 ? (
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {item.conditionParts.map((p: { condition: string; quantity: number | null }) => (
+                            <span key={p.condition} className={conditionBadge(p.condition, dark)} title={`${p.quantity ?? ""} ${p.condition}`}>
+                              {p.condition} {p.quantity}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className={conditionBadge(item.conditionParts?.[0]?.condition ?? item.condition, dark)}>
+                          {item.conditionParts?.[0]?.condition ?? (item.condition || "NEW")}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}

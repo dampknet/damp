@@ -256,7 +256,7 @@ export default function AdminIndexClient({
                 Go to <strong>Data Backup & Recovery</strong> and download a backup at least once a week. Save to Google Drive or a USB.{" "}
                 Label files clearly — e.g.{" "}
                 <code className={dark ? "rounded bg-emerald-500/20 px-1 font-mono" : "rounded bg-emerald-100 px-1 font-mono"}>
-                  damp-backup-2026-07-20.json
+                  kims-backup-2026-07-20.json
                 </code>
               </div>
             </div>

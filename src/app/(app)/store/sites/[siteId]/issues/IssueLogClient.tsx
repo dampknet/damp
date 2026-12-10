@@ -5,9 +5,11 @@ import Link from "next/link";
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import ReceiveReturnDialog from "@/components/ReceiveReturnDialog";
+import BulkReturnDialog from "@/components/BulkReturnDialog";
 import { useThemeMode } from "@/context/ThemeContext";
-import { ChevronDown, ChevronUp, Download } from "lucide-react";
+import { ChevronDown, ChevronUp, Download, Undo2 } from "lucide-react";
 import { typeLabel } from "@/lib/item-types";
+import { closeLabel } from "@/lib/issue-labels";
 
 type IssueItem = {
   id:               string;
@@ -17,6 +19,7 @@ type IssueItem = {
   destinationName:  string | null;
   expectedReturnAt: Date | null;
   returnedAt:       Date | null;
+  returnedBy:       string | null;
   status:           "OPEN" | "RETURNED";
   inventoryItem: {
     id:       string;
@@ -44,6 +47,7 @@ type Trip = {
   takenBy:        string;
   takenByContact: string | null;
   authorizedBy:   string | null;
+  approval?:      "PENDING" | "APPROVED" | "QUERIED" | null;
   purpose:        string;
   takenAt:        Date;
   status:         string;
@@ -60,14 +64,15 @@ function conditionBadge(c: string, dark: boolean) {
 }
 
 function TripCard({
-  dark, trip, siteId, canEdit, onReturn, startOpen,
+  dark, trip, siteId, canEdit, onReturn, onReturnAll, startOpen,
 }: {
-  dark:      boolean;
-  trip:      Trip;
-  siteId:    string;
-  canEdit:   boolean;
-  onReturn:  (issueId: string) => void;
-  startOpen: boolean;
+  dark:        boolean;
+  trip:        Trip;
+  siteId:      string;
+  canEdit:     boolean;
+  onReturn:    (issueId: string) => void;
+  onReturnAll: (trip: Trip) => void;
+  startOpen:   boolean;
 }) {
   const [expanded, setExpanded] = useState(startOpen);
   const [downloading, setDownloading] = useState(false);
@@ -138,6 +143,17 @@ function TripCard({
             }`}>
               {tripStatus}
             </span>
+            {trip.approval && (
+              <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                trip.approval === "APPROVED"
+                  ? dark ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : trip.approval === "QUERIED"
+                  ? dark ? "border-red-500/30 bg-red-500/10 text-red-300"             : "border-red-200 bg-red-50 text-red-700"
+                  : dark ? "border-amber-500/30 bg-amber-500/10 text-amber-300"       : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}>
+                {trip.approval === "APPROVED" ? "✓ APPROVED" : trip.approval === "QUERIED" ? "QUERIED" : "AWAITING APPROVAL"}
+              </span>
+            )}
           </div>
           <div className={`mt-1 text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
             {itemCount} item type{itemCount !== 1 ? "s" : ""} · {totalUnits} unit{totalUnits !== 1 ? "s" : ""} · {new Date(trip.takenAt).toLocaleString()} · {trip.purpose}
@@ -145,6 +161,14 @@ function TripCard({
         </div>
 
         <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          {canEdit && trip.items.some((i) => outstanding(i) > 0) && (
+            <button type="button" onClick={() => onReturnAll(trip)} title="Return items on this waybill"
+              className={dark
+                ? "inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                : "inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"}>
+              <Undo2 size={13} /> Return items
+            </button>
+          )}
           <button
             onClick={handleDownload}
             disabled={downloading}
@@ -209,10 +233,8 @@ function TripCard({
                     {item.quantityUsed != null && ` · used ${item.quantityUsed}`}
                     {item.quantityReturned > 0 && ` · returned ${item.quantityReturned}`}
                     {item.destinationName && ` · to ${item.destinationName}`}
-                    {isReturnable
-                      ? ` · Returnable`
-                      : ` · Non-returnable`}
-                    {item.returnedAt && isReturnable && ` · Closed ${new Date(item.returnedAt).toLocaleDateString()}`}
+                    {isReturnable ? " · Returnable" : " · Non-returnable"}
+                    {closeLabel(item)}
                   </div>
                 </div>
 
@@ -232,7 +254,7 @@ function TripCard({
                     Non-returnable
                   </span>
                 )}
-                {isItemReturned && isReturnable && (
+                {isItemReturned && isReturnable && item.returnedBy !== "Kept at site" && (
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     <span className={dark ? "text-xs font-semibold text-emerald-400" : "text-xs font-semibold text-emerald-700"}>
                       ✓ Closed
@@ -289,6 +311,7 @@ export default function IssueLogClient({
   const router       = useRouter();
   // ?return=<issueId> opens the return window straight away (links from older pages use this).
   const [returnId, setReturnId] = useState<string | null>(searchParams.get("return"));
+  const [bulkTrip, setBulkTrip] = useState<Trip | null>(null);
   const [notice,   setNotice]   = useState<string | null>(searchParams.get("success"));
   const success = notice;
   const openTripOf = searchParams.get("return");
@@ -316,7 +339,7 @@ export default function IssueLogClient({
                 {site.name} Issue Log
               </h1>
               <p className={dark ? "mt-2 text-sm text-slate-400" : "mt-2 text-sm text-[#857f76]"}>
-                Grouped by issue trip — click any trip to expand and see items. Return button appears per item.
+                Grouped by issue trip — click any trip to expand and see items. Use Return items on a waybill to bring several back at once.
               </p>
             </div>
             {canEdit && (
@@ -326,7 +349,7 @@ export default function IssueLogClient({
                   : "self-start rounded-xl bg-[#1a1814] px-4 py-2 text-sm font-semibold text-white"
                 }
               >
-                + Issue Items
+                + Request Items
               </Link>
             )}
           </div>
@@ -406,11 +429,21 @@ export default function IssueLogClient({
               siteId={site.id}
               canEdit={canEdit}
               onReturn={(id) => { setNotice(null); setReturnId(id); }}
+              onReturnAll={(t) => { setNotice(null); setBulkTrip(t); }}
               startOpen={!!openTripOf && trip.items.some((i) => i.id === openTripOf)}
             />
           ))}
         </div>
       </div>
+
+      {bulkTrip && canEdit && (
+        <BulkReturnDialog dark={dark}
+          issueIds={bulkTrip.items.filter((i) => outstanding(i) > 0).map((i) => i.id)}
+          title="Return items on this waybill"
+          subtitle={`Taken by ${bulkTrip.takenBy} · ${new Date(bulkTrip.takenAt).toLocaleString()} · ${bulkTrip.purpose}`}
+          onClose={() => setBulkTrip(null)}
+          onDone={(msg) => { setBulkTrip(null); setNotice(msg); router.refresh(); }} />
+      )}
 
       {returnId && canEdit && (
         <ReceiveReturnDialog issueId={returnId} dark={dark}

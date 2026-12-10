@@ -16,12 +16,15 @@ type ReceiptRow = {
   condition:   string;
   returnable:  boolean;
   destination: string;          // empty for issues made before destinations existed
+  fromRoom?:   string;          // room(s) of the warehouse it was taken from
 };
 
 export default function ReceiptClient({
   site, groupId, requesterName, requesterContact,
-  authorizedBy, purpose, date, dateInput, enteredOn, canEditDate, rows,
+  authorizedBy, purpose, date, dateInput, enteredOn, canEditDate, rows, department = "", approval = null,
 }: {
+  department?:      string;
+  approval?:        { status: "PENDING" | "APPROVED" | "QUERIED"; authorizerName: string; line: string; note: string | null; emailError: boolean } | null;
   site:             { id: string; name: string };
   groupId:          string;
   requesterName:    string;
@@ -107,7 +110,7 @@ export default function ReceiptClient({
 
   // ── Confirm issue — go to issue log with success ──────────────────────────
   const handleConfirm = () => {
-    router.push(`/store/sites/${site.id}/issues?success=${encodeURIComponent("Items issued successfully")}`);
+    router.push(`/store/sites/${site.id}/issues?success=${encodeURIComponent(approval?.status === "PENDING" ? `Request saved — awaiting approval from ${approval.authorizerName}` : "Items requested successfully")}`);
   };
 
   const conditionBadge = (c: string) => {
@@ -129,7 +132,7 @@ export default function ReceiptClient({
 
         {/* ── ACTION BAR ── */}
         <div className="no-print mb-6 flex flex-wrap items-center justify-between gap-3">
-          <Breadcrumbs className="" items={[{ label: "Store", href: "/store" }, { label: site.name, href: `/store/sites/${site.id}` }, { label: "Issue Receipt" }]} />
+          <Breadcrumbs className="" items={[{ label: "Store", href: "/store" }, { label: site.name, href: `/store/sites/${site.id}` }, { label: "Request Receipt" }]} />
 
           <div className="flex flex-wrap items-center gap-2">
             {canEditDate && (
@@ -170,7 +173,7 @@ export default function ReceiptClient({
                   : "inline-flex items-center gap-2 rounded-xl bg-[#1a1814] px-5 py-2 text-sm font-bold text-white hover:bg-[#2d2924]"
                 }
               >
-                <CheckCircle2 size={16} /> Yes, Issue
+                <CheckCircle2 size={16} /> Confirm Request
               </button>
             )}
           </div>
@@ -190,8 +193,26 @@ export default function ReceiptClient({
           : "no-print mb-4 flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
         }>
           <AlertTriangle size={16} className="shrink-0" />
-          Review the items below. Use the <Trash2 size={13} className="inline mx-1" /> button to remove any mistakes before confirming. Click <strong className="mx-1">Yes, Issue</strong> when everything looks correct.
+          Review the items below. Use the <Trash2 size={13} className="inline mx-1" /> button to remove any mistakes before confirming. Click <strong className="mx-1">Confirm Request</strong> when everything looks correct.
         </div>
+
+        {approval?.status === "PENDING" && (
+          <div className={dark
+            ? "no-print mb-4 rounded-2xl border border-sky-500/20 bg-sky-500/10 px-4 py-3 text-sm text-sky-200"
+            : "no-print mb-4 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-800"
+          }>
+            <strong>Authorization sent to {approval.authorizerName} — awaiting approval.</strong> You can continue; the items don&apos;t have to wait.
+            {approval.emailError && <span className="mt-1 block text-xs">The email could not be sent yet. The logistics officer can send a reminder from All Requests.</span>}
+          </div>
+        )}
+        {approval?.status === "QUERIED" && (
+          <div className={dark
+            ? "no-print mb-4 rounded-2xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-300"
+            : "no-print mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+          }>
+            <strong>{approval.line}.</strong>{approval.note ? ` Reason: ${approval.note}` : ""} The logistics officer will decide what happens next.
+          </div>
+        )}
 
         {allRemoved && (
           <div className={dark
@@ -215,7 +236,7 @@ export default function ReceiptClient({
                 KNET WAYBILL
               </div>
               <div className={dark ? "text-xs text-slate-500" : "text-xs text-[#8b857c]"}>
-                Issue Receipt — {site.name}
+                Request Receipt — {site.name}
               </div>
             </div>
 
@@ -233,7 +254,18 @@ export default function ReceiptClient({
                 )}
               </div>
               <InfoRow dark={dark} label="CONTACT"       value={requesterContact || "—"} />
-              <InfoRow dark={dark} label="AUTHORIZED BY" value={authorizedBy || "—"} />
+              <div>
+                <InfoRow dark={dark} label="AUTHORIZED BY" value={authorizedBy || "—"} />
+                {approval && (
+                  <div className={`mt-1 text-[11px] font-semibold ${
+                    approval.status === "APPROVED" ? (dark ? "text-emerald-300" : "text-emerald-700")
+                    : approval.status === "QUERIED" ? (dark ? "text-red-300" : "text-red-700")
+                    : (dark ? "text-amber-300" : "text-amber-700")}`}>
+                    {approval.status === "APPROVED" ? "✓ " : ""}{approval.line}
+                  </div>
+                )}
+              </div>
+              {department && <InfoRow dark={dark} label="DEPARTMENT" value={department} />}
               <div className="col-span-2">
                 <InfoRow dark={dark} label="PURPOSE" value={purpose} />
               </div>
@@ -264,6 +296,11 @@ export default function ReceiptClient({
                       <td className={dark ? "px-4 py-3 text-slate-500" : "px-4 py-3 text-[#6b655d]"}>{i + 1}</td>
                       <td className={dark ? "px-4 py-3 font-medium text-slate-100" : "px-4 py-3 font-medium text-[#1a1814]"}>
                         {row.description}
+                        {row.fromRoom && (
+                          <div className={dark ? "mt-0.5 text-[11px] font-normal text-violet-300" : "mt-0.5 text-[11px] font-normal text-violet-700"}>
+                            From store room: {row.fromRoom}
+                          </div>
+                        )}
                       </td>
                       <td className={dark ? "px-4 py-3 font-mono text-xs text-slate-400" : "px-4 py-3 font-mono text-xs text-[#5d584f]"}>
                         {row.itemCode || "—"}

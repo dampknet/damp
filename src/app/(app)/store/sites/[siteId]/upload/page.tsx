@@ -1,4 +1,6 @@
 import { canEditStore, storeEditor } from "@/lib/access";
+import { getAutoInventoryStatus } from "@/lib/inventory-status";
+import { CONDITION_ORDER } from "@/lib/conditions";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentProfile, isAdminProfile } from "@/lib/auth";
@@ -11,6 +13,7 @@ import {
   type ValidRow,
 } from "@/lib/inventory-upload";
 import UploadInventoryExcelClient from "./UploadInventoryExcelClient";
+import { cleanRoom } from "@/lib/rooms";
 
 async function buildInventoryTemplateDataUrl() {
   const XLSX = await import("xlsx");
@@ -28,6 +31,7 @@ async function buildInventoryTemplateDataUrl() {
     "reorderlevel",
     "targetstock level",
     "condition",
+    "location",
   ];
 
   const worksheet = XLSX.utils.aoa_to_sheet([headers]);
@@ -109,7 +113,7 @@ export default async function UploadInventoryExcelPage({
 
     // Re-check every row's type on the server: it must be switched on for this warehouse.
     const [typeRows, siteLinks] = await Promise.all([
-      prisma.itemType.findMany({ select: { id: true, parentId: true, legacyKey: true, defaultCode: true } }),
+      prisma.itemType.findMany({ select: { id: true, parentId: true, legacyKey: true, defaultCode: true, tracked: true } }),
       prisma.warehouseItemType.findMany({ where: { inventorySiteId: siteId, enabled: true }, select: { itemTypeId: true, code: true } }),
     ]);
     const typeById = new Map(typeRows.map((t) => [t.id, t]));
@@ -123,13 +127,46 @@ export default async function UploadInventoryExcelPage({
       row.itemType = t.legacyKey ?? "GENERAL";
     }
 
+    // Rows of the same item at different locations / in different conditions become ONE item; each row is
+    // a room + condition with its quantity.
+    type Part  = { location: string; condition: typeof validRows[number]["condition"]; quantity: number; createEntities: boolean; serialNumber: string | null };
+    type Merged = (typeof validRows)[number] & { parts: Part[] };
+    const groups = new Map<string, Merged>();
+    for (const row of validRows) {
+      const key  = String(row.mergeKey || `row:${row.rowNumber}`);
+      const part: Part = { location: cleanRoom(row.location), condition: row.condition, quantity: Math.max(0, Math.trunc(Number(row.quantity) || 0)), createEntities: !!row.createEntities, serialNumber: row.serialNumber || null };
+      const g = groups.get(key);
+      if (!g) { groups.set(key, { ...row, parts: [part] }); continue; }
+      if (g.uncountable || row.uncountable || g.parts.some((x) => x.location.toLowerCase() === part.location.toLowerCase() && x.condition === part.condition)) {
+        redirect(`/store/sites/${siteId}/upload?error=${encodeURIComponent(`"${row.name}" is on more than one row in a way that can't be combined — preview the file again.`)}`);
+      }
+      g.parts.push(part);
+      g.quantity += part.quantity;
+      g.createEntities = g.createEntities || part.createEntities;
+    }
+    const items = [...groups.values()];
+    const condCounts = new Map<Merged, Map<string, number>>();
+    for (const g of items) {
+      // Stock per condition; the main condition is the one with the most stock.
+      const counts = new Map<string, number>();
+      for (const p of g.parts) counts.set(p.condition, (counts.get(p.condition) ?? 0) + p.quantity);
+      condCounts.set(g, counts);
+      g.condition = CONDITION_ORDER.filter((c) => counts.has(c)).sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0))[0] ?? g.condition;
+      // Status from the combined usable quantity (Faulty doesn't count); the location label is the main room.
+      const usable = g.quantity - (counts.get("FAULTY") ?? 0);
+      g.status   = getAutoInventoryStatus({ quantity: usable, reorderLevel: g.reorderLevel, preferredStatus: null, uncountable: g.uncountable });
+      const perRoom = new Map<string, number>();
+      for (const p of g.parts) if (p.location) perRoom.set(p.location, (perRoom.get(p.location) ?? 0) + p.quantity);
+      g.location = [...perRoom.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    }
+
     // Allocate auto item codes up front, in sequence per short code. (Generating them one by one inside the
     // transaction can't see the rows just created in it, so every row got the same code.)
     const autoCodes = new Map<number, string>();
     const nextNum   = new Map<string, number>();
-    for (let i = 0; i < validRows.length; i++) {
-      if ((validRows[i].itemCode ?? "").trim()) continue;
-      const t    = typeById.get(validRows[i].typeId)!;
+    for (let i = 0; i < items.length; i++) {
+      if ((items[i].itemCode ?? "").trim()) continue;
+      const t    = typeById.get(items[i].typeId)!;
       const code = onHere.get(t.id)?.code || t.defaultCode || "GEN";
       const pattern = `${sitePrefix}-${code}-`;
       if (!nextNum.has(pattern)) {
@@ -152,8 +189,8 @@ export default async function UploadInventoryExcelPage({
 
       await prisma.$transaction(
         async (tx) => {
-          for (let i = 0; i < validRows.length; i++) {
-            const row = validRows[i];
+          for (let i = 0; i < items.length; i++) {
+            const row = items[i];
             const itemCode = (row.itemCode ?? "").trim() || autoCodes.get(i)!;
 
             const created = await tx.inventoryItem.create({
@@ -167,6 +204,7 @@ export default async function UploadInventoryExcelPage({
                 description:      row.description,
                 manufacturer:     row.manufacturer,
                 model:            row.model,
+                location:         row.location,
                 quantity:         row.quantity,
                 uncountable:      row.uncountable,
                 unit:             row.unit,
@@ -177,17 +215,50 @@ export default async function UploadInventoryExcelPage({
               },
             });
 
-            if (row.createEntities && !row.uncountable && row.quantity > 0) {
-              const entityCodes = generateEntityCodes(itemCode, row.quantity);
-              await tx.assetInstance.createMany({
-                data: entityCodes.map((entityCode) => ({
-                  inventoryItemId: created.id,
-                  entityCode,
-                  serialNumber:    row.serialNumber || null,
-                  condition:       row.condition,
-                  status:          "AVAILABLE" as const,
-                })),
-              });
+            const tracked = !!typeById.get(row.typeId)?.tracked;
+
+            // Stock per room (items counted by quantity). Tracked items: the units carry the room.
+            if (!row.uncountable && !tracked) {
+              const perRoom = new Map<string, { location: string; quantity: number }>();
+              for (const x of row.parts) {
+                if (!x.location || x.quantity <= 0) continue;
+                const k = x.location.toLowerCase();
+                const cur = perRoom.get(k) ?? { location: x.location, quantity: 0 };
+                cur.quantity += x.quantity;
+                perRoom.set(k, cur);
+              }
+              if (perRoom.size) {
+                await tx.itemLocationStock.createMany({
+                  data: [...perRoom.values()].map((x) => ({ inventoryItemId: created.id, location: x.location, quantity: x.quantity })),
+                });
+              }
+              // Stock in conditions other than the main one.
+              const others = [...(condCounts.get(row) ?? new Map<string, number>()).entries()].filter(([c, n]) => c !== row.condition && n > 0);
+              if (others.length) {
+                await tx.itemConditionStock.createMany({
+                  data: others.map(([c, n]) => ({ inventoryItemId: created.id, condition: c as typeof row.condition, quantity: n })),
+                });
+              }
+            }
+
+            // Entity codes for the rows that asked for them, numbered on across rows.
+            if (!row.uncountable) {
+              let made = 0;
+              for (const part of row.parts) {
+                if (!part.createEntities || part.quantity <= 0) continue;
+                const entityCodes = generateEntityCodes(itemCode, made + part.quantity).slice(made);
+                made += part.quantity;
+                await tx.assetInstance.createMany({
+                  data: entityCodes.map((entityCode) => ({
+                    inventoryItemId: created.id,
+                    entityCode,
+                    serialNumber:    part.serialNumber,
+                    condition:       part.condition,
+                    status:          "AVAILABLE" as const,
+                    location:        tracked ? (part.location || null) : null,
+                  })),
+                });
+              }
             }
 
             importedCount++;
@@ -199,7 +270,7 @@ export default async function UploadInventoryExcelPage({
       await logActivity({
         type:       "INVENTORY_IMPORT",
         title:      `Excel import completed: ${importedCount} items`,
-        details:    `Imported into ${safeSite.name}. ${validRows.filter((r) => r.createEntities).length} items had entities generated.`,
+        details:    `Imported into ${safeSite.name}. ${items.filter((r) => r.createEntities).length} items had entities generated.${items.some((r) => r.parts.length > 1) ? ` ${items.filter((r) => r.parts.length > 1).length} item(s) split across rooms.` : ""}`,
         actorEmail: freshProfile?.email ?? null,
         entityType: "INVENTORY_SITE",
         entityId:   safeSite.id,
@@ -215,7 +286,7 @@ export default async function UploadInventoryExcelPage({
 
     redirect(
       `/store/sites/${siteId}/upload?success=${encodeURIComponent(
-        `${validRows.length} items imported successfully`
+        `${items.length} item${items.length === 1 ? "" : "s"} imported successfully${items.length !== validRows.length ? ` (from ${validRows.length} rows)` : ""}`
       )}`
     );
   }

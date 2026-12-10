@@ -401,3 +401,38 @@ export async function setUserAccess(userId: string, input: {
   revalidatePath("/admin/users");
   return { ok: true, message: `Access saved: ${summary}` };
 }
+
+// Request approvals: who may authorize requests (all warehouses or a list) and who is a logistics officer.
+export async function setUserApprovals(userId: string, input: {
+  canAuthorize: boolean; authorizeAll: boolean; sites: string[]; logistics: boolean;
+}): Promise<{ ok: boolean; message: string }> {
+  const me = await getCurrentProfile();
+  if (!me?.isMasterAdmin) return { ok: false, message: "Only a master admin can change approvals." };
+
+  const target = await prisma.userProfile.findUnique({ where: { id: userId }, select: { id: true, email: true } });
+  if (!target) return { ok: false, message: "User not found." };
+
+  const logistics    = !!input?.logistics;
+  const canAuthorize = !!input?.canAuthorize;
+  const authorizeAll = canAuthorize && !!input?.authorizeAll;
+  const wanted       = [...new Set((Array.isArray(input?.sites) ? input.sites : []).filter((s) => typeof s === "string"))];
+  const live         = canAuthorize && !authorizeAll
+    ? await prisma.inventorySite.findMany({ where: { id: { in: wanted }, isDeleted: false }, select: { id: true, name: true } })
+    : [];
+  if (canAuthorize && !authorizeAll && !live.length) return { ok: false, message: "Tick at least one warehouse they can authorize for, or choose All warehouses." };
+
+  await prisma.$transaction([
+    prisma.userProfile.update({ where: { id: userId }, data: { canAuthorize, authorizeAll, isLogisticsOfficer: logistics } }),
+    prisma.userAuthorizeSite.deleteMany({ where: { userId } }),
+    ...(live.length ? [prisma.userAuthorizeSite.createMany({ data: live.map((w) => ({ userId, inventorySiteId: w.id })) })] : []),
+  ]);
+
+  const parts = [
+    logistics ? "Logistics officer (authorizes everywhere, sees all requests)" : null,
+    canAuthorize ? `Authorizer: ${authorizeAll ? "all warehouses" : live.map((w) => w.name).join(", ")}` : null,
+  ].filter(Boolean);
+  const summary = parts.length ? parts.join(" · ") : "Not an authorizer";
+  await securityLog(me.email, `Approvals changed: ${target.email}`, `${summary}. Changed by ${me.email}.`, userId);
+  revalidatePath("/admin/users");
+  return { ok: true, message: summary };
+}

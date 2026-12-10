@@ -118,6 +118,11 @@ export default function NewInventoryItemClient({
               </Field>
             </div>
 
+            <Field label="Location in warehouse" dark={dark}>
+              <input name="location" maxLength={120} placeholder="optional, e.g. Shelf B3, Rack 2, Container 1"
+                title="Location in warehouse" className={inputCls} />
+            </Field>
+
             <div className="space-y-3">
               <label className={`flex items-center gap-3 cursor-pointer w-fit rounded-xl border px-4 py-3 transition ${
                 uncountable

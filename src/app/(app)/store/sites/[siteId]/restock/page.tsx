@@ -3,10 +3,15 @@ import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentProfile, getEditorProfile } from "@/lib/auth";
 import { getAutoInventoryStatus } from "@/lib/inventory-status";
+import { CONDITION_LABEL, conditionBreakdown, conditionText, isCondition } from "@/lib/conditions";
+import { addToCondition, refreshStatus } from "@/lib/conditions-db";
 import { logActivity } from "@/lib/activity";
 import { generateItemCode } from "@/lib/inventory-upload";
 import RestockInventoryItemClient from "./RestockInventoryItemClient";
 import { TYPE_NAMES } from "@/lib/item-types";
+import { isRedirectError } from "next/dist/client/components/redirect-error";
+import { cleanRoom, isTrackedItem, roomBreakdown, roomText } from "@/lib/rooms";
+import { addToRoom, warehouseRooms } from "@/lib/rooms-db";
 
 export default async function RestockInventoryItemPage({
   params,
@@ -38,6 +43,7 @@ export default async function RestockInventoryItemPage({
       name:             true,
       itemType:         true,
       ...TYPE_NAMES,
+      typeRef:          { select: { name: true, tracked: true } },
       itemCode:         true,
       quantity:         true,
       uncountable:      true,
@@ -45,18 +51,30 @@ export default async function RestockInventoryItemPage({
       reorderLevel:     true,
       targetStockLevel: true,
       status:           true,
+      location:         true,
+      condition:        true,
+      rooms:            { select: { location: true, quantity: true } },
+      conditionStock:   { select: { condition: true, quantity: true } },
       instances: {
-        select:  { entityCode: true },
-        take:    3,
+        select:  { entityCode: true, status: true, location: true, condition: true },
         orderBy: { createdAt: "asc" },
       },
     },
   });
 
-  const items = rawItems.map((item) => ({
-    ...item,
-    entityCodePreview: item.instances.map((i) => i.entityCode).join(", ") || "-",
-  }));
+  const items = rawItems.map(({ instances, rooms, conditionStock, ...item }) => {
+    const tracked = isTrackedItem({ itemType: item.itemType, typeRef: item.typeRef });
+    const parts   = roomBreakdown({ ...item, tracked, rooms, units: instances });
+    return {
+      ...item,
+      entityCodePreview: instances.slice(0, 3).map((i) => i.entityCode).join(", ") || "-",
+      roomsText:   roomText(parts),
+      conditionsText: conditionText(conditionBreakdown({ ...item, tracked, conditionStock, units: instances })),
+      // New stock goes into the item's main room unless another is typed.
+      defaultRoom: parts.find((x) => x.location)?.location ?? cleanRoom(item.location),
+    };
+  });
+  const roomOptions = await warehouseRooms(siteId);
 
   async function restockItem(formData: FormData) {
     "use server";
@@ -71,6 +89,9 @@ export default async function RestockInventoryItemPage({
     const supplier         = String(formData.get("supplier")        ?? "").trim();
     const receivedBy       = String(formData.get("receivedBy")      ?? "").trim();
     const note             = String(formData.get("note")            ?? "").trim();
+    const room             = cleanRoom(formData.get("location"));
+    const condRaw          = String(formData.get("condition") ?? "").trim();
+    const condition        = isCondition(condRaw) ? condRaw : "NEW";
 
     if (!inventoryItemId) {
       redirect(`/store/sites/${siteId}/restock?error=${encodeURIComponent("Please select an item")}`);
@@ -102,7 +123,7 @@ export default async function RestockInventoryItemPage({
       where:  { id: inventoryItemId },
       select: {
         id: true, name: true, unit: true, itemCode: true,
-        inventorySiteId: true, quantity: true,
+        inventorySiteId: true, quantity: true, uncountable: true, itemType: true, typeRef: { select: { tracked: true } },
         reorderLevel: true, targetStockLevel: true, status: true,
       },
     });
@@ -123,6 +144,8 @@ export default async function RestockInventoryItemPage({
     const capturedItemName = item.name;
     const capturedItemCode = item.itemCode;
     const capturedUnit     = item.unit;
+    const capturedTracked  = isTrackedItem(item);
+    const capturedCounted  = !item.uncountable;
 
     try {
       const result = await prisma.$transaction(async (tx) => {
@@ -136,8 +159,14 @@ export default async function RestockInventoryItemPage({
             supplier:        supplier   || null,
             receivedBy:      receivedBy || null,
             note:            note       || null,
+            location:        room       || null,
           },
         });
+
+        // Into a room: items counted by quantity keep a count per room; tracked units carry the room.
+        if (room && capturedCounted && !capturedTracked) await addToRoom(tx, capturedItemId, Math.trunc(quantityAdded), room);
+        // In a condition: items counted by quantity keep a count per condition; tracked units carry it.
+        if (capturedCounted) await addToCondition(tx, capturedItemId, Math.trunc(quantityAdded), condition);
 
         const updated = await tx.inventoryItem.update({
           where: { id: capturedItemId },
@@ -154,25 +183,29 @@ export default async function RestockInventoryItemPage({
             inventoryItemId: capturedItemId,
             entityCode:      `${capturedItemCode ?? capturedItemId.slice(-6)}-${String(existingCount + i + 1).padStart(2, "0")}`,
             status:          "AVAILABLE" as const,
-            condition:       "USED" as const,
+            condition,
+            location:        capturedTracked && room ? room : null,
           })),
           skipDuplicates: true,
         });
 
+        await refreshStatus(tx, capturedItemId);   // low / out of stock from usable (non-faulty) stock
         return { restock, updated };
       });
 
       await logActivity({
         type:       "INVENTORY_RESTOCK_ADDED",
         title:      `Restock: ${result.updated.name}`,
-        details:    `+${Math.trunc(quantityAdded)}${capturedUnit ? ` ${capturedUnit}` : ""} at ${siteName}. New qty: ${result.updated.quantity}.`,
+        details:    `+${Math.trunc(quantityAdded)}${capturedUnit ? ` ${capturedUnit}` : ""} ${CONDITION_LABEL[condition]} at ${siteName}${room ? ` (into ${room})` : ""}. New qty: ${result.updated.quantity}.`,
         actorEmail: profile?.email ?? null,
         entityType: "INVENTORY_ITEM",
         entityId:   result.updated.id,
       });
 
       redirect(`/store/sites/${siteId}/restocks?success=${encodeURIComponent("Item restocked successfully")}`);
-    } catch {
+    } catch (e) {
+      if (isRedirectError(e)) throw e;   // the success redirect above is not an error
+      console.error("[RESTOCK]", e);
       redirect(`/store/sites/${siteId}/restock?error=${encodeURIComponent("Could not restock item")}`);
     }
   }
@@ -181,6 +214,7 @@ export default async function RestockInventoryItemPage({
     <RestockInventoryItemClient
       site={site}
       items={items as any}
+      rooms={roomOptions}
       action={restockItem}
     />
   );

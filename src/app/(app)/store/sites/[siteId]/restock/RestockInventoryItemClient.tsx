@@ -28,15 +28,20 @@ type ItemRow = {
   targetStockLevel: number | null;
   status:           string;
   entityCodePreview: string;
+  roomsText:        string;   // where the stock is now
+  conditionsText?:  string;   // stock per condition now, e.g. "New 300 · Used 20"
+  defaultRoom:      string;   // room new stock goes into by default
 };
 
 export default function RestockInventoryItemClient({
   site,
   items,
+  rooms,
   action,
 }: {
   site:   { id: string; name: string; location: string | null };
   items:  ItemRow[];
+  rooms:  string[];
   action: (formData: FormData) => void;
 }) {
   const { mode }     = useThemeMode();
@@ -142,6 +147,31 @@ export default function RestockInventoryItemClient({
                 </Field>
               </div>
 
+              {selected && !selected.uncountable && (
+                <div className="mt-4">
+                  <Field label="Condition of the new stock" dark={dark}>
+                    <select key={selected.id} name="condition" defaultValue="NEW" title="Condition" className={inputCls}>
+                      <option value="NEW">New</option>
+                      <option value="UNUSED">Unused</option>
+                      <option value="USED">Used</option>
+                      <option value="FAULTY">Faulty</option>
+                    </select>
+                  </Field>
+                </div>
+              )}
+
+              {selected && !selected.uncountable && (
+                <div className="mt-4">
+                  <Field label="Put into room (optional)" dark={dark}>
+                    <input key={selected.id} name="location" defaultValue={selected.defaultRoom} maxLength={120}
+                      list="restock-room-list" autoComplete="off"
+                      placeholder="e.g. Room 2 — leave blank if not kept in a set room"
+                      title="Room" className={inputCls} />
+                  </Field>
+                  <datalist id="restock-room-list">{rooms.map((r) => <option key={r} value={r} />)}</datalist>
+                </div>
+              )}
+
               {/* Selected item info box */}
               {selected && (
                 <div className={dark
@@ -159,6 +189,12 @@ export default function RestockInventoryItemClient({
                     <div><span className="font-semibold">Target Level:</span> {selected.targetStockLevel}</div>
                   )}
                   <div><span className="font-semibold">Status:</span> {selected.status}</div>
+                  {selected.conditionsText && (
+                    <div><span className="font-semibold">Condition now:</span> {selected.conditionsText}</div>
+                  )}
+                  {selected.roomsText && (
+                    <div><span className="font-semibold">In rooms now:</span> {selected.roomsText}</div>
+                  )}
                   {selected.entityCodePreview !== "-" && (
                     <div><span className="font-semibold">Entity Codes (sample):</span> <span className="font-mono text-xs">{selected.entityCodePreview}</span></div>
                   )}

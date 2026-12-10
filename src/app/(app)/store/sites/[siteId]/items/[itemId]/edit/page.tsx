@@ -1,4 +1,6 @@
 import { notifyStockLevels } from "@/lib/notifications";
+import { cleanRoom, isTrackedItem, roomBreakdown, roomText } from "@/lib/rooms";
+import { setRooms, warehouseRooms } from "@/lib/rooms-db";
 import { canEditStore, storeEditor } from "@/lib/access";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
@@ -8,6 +10,8 @@ import { logActivity } from "@/lib/activity";
 import { getWarehouseTypeOptions, resolveItemTypeForSave, legacyKeyFor } from "@/lib/item-type-registry";
 import type { EquipmentCondition, InventoryItemStatus } from "@prisma/client";
 import EditInventoryItemClient from "./EditInventoryItemClient";
+import { CONDITION_ORDER, conditionBreakdown, conditionText, isCondition, type Condition } from "@/lib/conditions";
+import { refreshStatus, setConditions } from "@/lib/conditions-db";
 
 const VALID_CONDITIONS = ["NEW", "UNUSED", "USED", "FAULTY"];
 
@@ -44,6 +48,7 @@ export default async function EditInventoryItemPage({
       itemCode:         true,
       manufacturer:     true,
       model:            true,
+      location:         true,
       quantity:         true,
       uncountable:      true,
       unit:             true,
@@ -52,13 +57,23 @@ export default async function EditInventoryItemPage({
       status:           true,
       condition:        true,
       _count:           { select: { instances: true } },
+      typeRef:          { select: { tracked: true } },
+      rooms:            { select: { location: true, quantity: true }, orderBy: { quantity: "desc" } },
+      instances:        { select: { location: true, status: true, condition: true } },
+      conditionStock:   { select: { condition: true, quantity: true } },
     },
   });
   if (!item) return notFound();
 
-  const { _count, ...rest } = item;
+  const { _count, typeRef, rooms, instances, conditionStock, ...rest } = item;
   const safeItem      = rest;
   const instanceCount = _count.instances;
+  const itemTracked   = isTrackedItem({ itemType: item.itemType, typeRef });
+  const unitRoomsText = itemTracked ? roomText(roomBreakdown({ ...rest, tracked: true, units: instances })) : "";
+  const roomOptions   = await warehouseRooms(siteId);
+  // Stock per condition: quantity items edit the split here; tracked units each carry their own.
+  const condParts     = conditionBreakdown({ ...rest, tracked: itemTracked, conditionStock, units: instances });
+  const unitCondText  = itemTracked ? conditionText(condParts) : "";
 
   // Types for this warehouse; the item's current type/sub-type always stays selectable (even if switched off here).
   const canManageTypes = isAdminProfile(profile);
@@ -81,12 +96,28 @@ export default async function EditInventoryItemPage({
     const itemCode         = String(formData.get("itemCode")         ?? "").trim();
     const manufacturer     = String(formData.get("manufacturer")     ?? "").trim();
     const model            = String(formData.get("model")            ?? "").trim();
+    const location         = cleanRoom(formData.get("location"));
+    let   roomRows: { location: string; quantity: number }[] = [];
+    try {
+      const raw = JSON.parse(String(formData.get("roomsJson") ?? "[]"));
+      if (Array.isArray(raw)) roomRows = raw.map((r) => ({ location: cleanRoom(r?.location), quantity: Math.floor(Number(r?.quantity)) }))
+        .filter((r) => r.location && r.quantity > 0);
+    } catch {}
     const quantityRaw      = String(formData.get("quantity")         ?? "").trim();
     const unit             = String(formData.get("unit")             ?? "").trim();
     const reorderRaw       = String(formData.get("reorderLevel")     ?? "").trim();
     const targetStockRaw   = String(formData.get("targetStockLevel") ?? "").trim();
     const statusRaw        = String(formData.get("status")           ?? "AVAILABLE").trim();
     const conditionRaw     = String(formData.get("condition")        ?? "NEW").trim();
+    // Split by condition (items counted by quantity): counts for the conditions other than the main one.
+    const otherCounts: Partial<Record<Condition, number>> = {};
+    try {
+      const raw = JSON.parse(String(formData.get("conditionsJson") ?? "{}"));
+      for (const c of CONDITION_ORDER) {
+        const n = Math.floor(Number(raw?.[c]));
+        if (Number.isFinite(n) && n > 0) otherCounts[c] = n;
+      }
+    } catch {}
     const uncountable      = formData.get("uncountable") === "on";
     const generateEntities = formData.get("generateEntities") === "on";
 
@@ -107,6 +138,18 @@ export default async function EditInventoryItemPage({
     }
 
     const quantity    = uncountable ? 0 : (quantityRaw   === "" ? 0    : Number(quantityRaw));
+
+    // Rooms: kept per room for items counted by quantity (type as saved now); units carry their own room.
+    const finalTypeId = typeData?.typeId ?? safeItem.typeId;
+    const finalType   = finalTypeId ? await prisma.itemType.findUnique({ where: { id: finalTypeId }, select: { tracked: true } }) : null;
+    const roomsKept   = !uncountable && !isTrackedItem({ itemType: typeData?.itemType ?? safeItem.itemType, typeRef: finalType });
+    const roomsTotal  = roomRows.reduce((sum, r) => sum + r.quantity, 0);
+    if (roomsKept && roomsTotal > Math.trunc(quantity)) fail(`The rooms add up to ${roomsTotal}, more than the quantity (${Math.trunc(quantity)}).`);
+    // The item's location label: N/A items type it; otherwise it follows the main room (default for restocks).
+    const label = uncountable ? location : roomsKept ? ([...roomRows].sort((a, b) => b.quantity - a.quantity)[0]?.location ?? safeItem.location) : safeItem.location;
+    delete otherCounts[condition];
+    const othersTotal = Object.values(otherCounts).reduce((s, n) => s + (n ?? 0), 0);
+    if (roomsKept && othersTotal > Math.trunc(quantity)) fail(`The conditions add up to more than the quantity (${Math.trunc(quantity)}).`);
     const reorder     = uncountable ? 0 : (reorderRaw    === "" ? 0    : Number(reorderRaw));
     const targetStock = uncountable ? null : (targetStockRaw === "" ? null : Number(targetStockRaw));
 
@@ -154,6 +197,7 @@ export default async function EditInventoryItemPage({
             itemCode:         itemCode     || null,
             manufacturer:     manufacturer || null,
             model:            model        || null,
+            location:         label        || null,
             quantity:         Math.trunc(quantity),
             uncountable,
             unit:             unit         || null,
@@ -164,11 +208,20 @@ export default async function EditInventoryItemPage({
           },
         });
 
-        if (conditionChanged) {
-          await tx.assetInstance.updateMany({
-            where: { inventoryItemId: itemId },
-            data:  { condition },
-          });
+        await setRooms(tx, itemId, roomsKept ? roomRows : []);
+        // Same rule as rooms: quantity items keep a split by condition; tracked units carry their own.
+        await setConditions(tx, itemId, roomsKept ? otherCounts : {}, condition);
+
+        // Units follow a changed condition only while they are all in the old one (never undo a split
+        // made unit by unit — that is set on the units page).
+        if (conditionChanged && before) {
+          const split = await tx.assetInstance.count({ where: { inventoryItemId: itemId, condition: { not: before.condition } } });
+          if (!split) {
+            await tx.assetInstance.updateMany({
+              where: { inventoryItemId: itemId },
+              data:  { condition },
+            });
+          }
         }
 
         if (generateEntities && !uncountable && itemCode) {
@@ -209,13 +262,14 @@ export default async function EditInventoryItemPage({
           }
         }
 
+        await refreshStatus(tx, itemId);   // low / out of stock from usable (non-faulty) stock
         return saved;
       }, { timeout: 30000 });
 
       await logActivity({
         type:       "INVENTORY_ITEM_UPDATED",
         title:      `Updated: ${updated.name}`,
-        details:    `Site: ${siteName}. Code: ${updated.itemCode ?? "—"}. ${uncountable ? "Qty: N/A." : `Qty: ${updated.quantity}.`} Status: ${updated.status}. Condition: ${condition}${conditionChanged ? " (changed)" : ""}.${createdEntities ? ` ${createdEntities} entity code${createdEntities === 1 ? "" : "s"} generated.` : ""}`,
+        details:    `Site: ${siteName}. Code: ${updated.itemCode ?? "—"}.${updated.location ? ` Location: ${updated.location}.` : ""} ${uncountable ? "Qty: N/A." : `Qty: ${updated.quantity}.`} Status: ${updated.status}. Condition: ${condition}${conditionChanged ? " (changed)" : ""}.${createdEntities ? ` ${createdEntities} entity code${createdEntities === 1 ? "" : "s"} generated.` : ""}`,
         actorEmail: profile?.email ?? null,
         entityType: "INVENTORY_ITEM",
         entityId:   updated.id,
@@ -242,6 +296,12 @@ export default async function EditInventoryItemPage({
       action={updateInventoryItem}
       typeOptions={typeOptions}
       canManageTypes={canManageTypes}
+      rooms={rooms}
+      unitRoomsText={unitRoomsText}
+      roomOptions={roomOptions}
+      tracked={itemTracked}
+      conditionParts={condParts.filter((p) => p.quantity !== null).map((p) => ({ condition: p.condition, quantity: p.quantity ?? 0 }))}
+      unitConditionsText={unitCondText}
     />
   );
 }

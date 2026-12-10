@@ -1,8 +1,8 @@
-# DAMP — DTT Asset & Inventory Management Platform
+# KIMS — KNET Inventory Management System
 
 **KNET Ghana — Internal Operations System**
 
-DAMP is a full-stack web application built for KNET Ghana to manage broadcast site assets, warehouse inventory, equipment tracking, and operational reporting across all DTT sites.
+KIMS (formerly DAMP) is a full-stack web application built for KNET Ghana to manage broadcast site assets, warehouse inventory, equipment tracking, and operational reporting across all DTT sites.
 
 > ⚠️ **Before anything else:** read [Encryption Key](#encryption-key-critical). If `CONFIG_ENCRYPTION_KEY` is lost or changed, every secret saved in the app has to be re-entered.
 
@@ -236,7 +236,7 @@ WHERE email = 'admin@example.com';
 
 ## Authentication
 
-DAMP uses a **whitelist-only** access model:
+KIMS uses a **whitelist-only** access model:
 
 - Only users added via `/admin/users` can sign in, whatever method they use
 - **Company accounts** (`@COMPANY_EMAIL_DOMAIN`) — sign in with single sign-on

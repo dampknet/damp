@@ -4,6 +4,7 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import AzureADProvider     from "next-auth/providers/azure-ad";
 import GoogleProvider      from "next-auth/providers/google";
 import { PrismaAdapter }   from "@auth/prisma-adapter";
+import type { AdapterAccount } from "next-auth/adapters";
 import { prisma }          from "@/lib/prisma";
 import bcrypt              from "bcryptjs";
 import { getRequestInfo, formatRequestInfo, type RequestInfo } from "@/lib/request-info";
@@ -185,7 +186,8 @@ function buildExternalProvider(p: ResolvedProvider): Provider {
       tenantId:     p.tenantId!,
       name:         p.name,
       allowDangerousEmailAccountLinking: true,
-      authorization: { params: { scope: "openid profile email offline_access" } },
+      // select_account: Microsoft shows the account picker instead of silently reusing the last account.
+      authorization: { params: { scope: "openid profile email offline_access", prompt: "select_account" } },
     });
   }
 
@@ -219,8 +221,28 @@ function buildExternalProvider(p: ResolvedProvider): Provider {
   } as Provider;
 }
 
+// Microsoft (and some OIDC servers) return extra token fields such as `ext_expires_in` and
+// `refresh_token_expires_in`. The Account table doesn't have those columns, so saving them makes
+// Prisma throw and the sign-in fails with error=Callback. Keep only the columns the table has.
+const ACCOUNT_FIELDS = [
+  "userId", "type", "provider", "providerAccountId", "refresh_token", "access_token",
+  "expires_at", "token_type", "scope", "id_token", "session_state",
+] as const;
+
+const baseAdapter = PrismaAdapter(prisma);
+const adapter: NonNullable<NextAuthOptions["adapter"]> = {
+  ...baseAdapter,
+  linkAccount: (account: AdapterAccount) => {
+    const data: Record<string, unknown> = {};
+    for (const key of ACCOUNT_FIELDS) if (account[key] !== undefined) data[key] = account[key];
+    if (data.session_state != null) data.session_state = String(data.session_state);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return baseAdapter.linkAccount!(data as any);
+  },
+};
+
 export const authOptions: NextAuthOptions = {
-  adapter: PrismaAdapter(prisma),
+  adapter,
   // 12-hour maximum; the 30-minute / 2-hour inactivity limits are in src/lib/session-policy.ts
   session: { strategy: "jwt", maxAge: MAX_SESSION_MS / 1000 },
   jwt:     { maxAge: MAX_SESSION_MS / 1000 },

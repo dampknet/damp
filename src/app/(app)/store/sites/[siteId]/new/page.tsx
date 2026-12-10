@@ -1,3 +1,4 @@
+import { cleanRoom } from "@/lib/rooms";
 import { canEditStore, storeEditor } from "@/lib/access";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
@@ -46,6 +47,7 @@ export default async function NewInventoryItemPage({
     const itemCodeRaw    = String(formData.get("itemCode")         ?? "").trim();
     const manufacturer   = String(formData.get("manufacturer")     ?? "").trim();
     const model          = String(formData.get("model")            ?? "").trim();
+    const location       = cleanRoom(formData.get("location"));
     const quantityRaw    = String(formData.get("quantity")         ?? "").trim();
     const unit           = String(formData.get("unit")             ?? "").trim();
     const reorderRaw     = String(formData.get("reorderLevel")     ?? "").trim();
@@ -102,6 +104,7 @@ export default async function NewInventoryItemPage({
             description:      description  || null,
             manufacturer:     manufacturer || null,
             model:            model        || null,
+            location:         location     || null,
             quantity:         Math.trunc(quantity),
             uncountable,
             unit:             unit         || null,
@@ -119,8 +122,14 @@ export default async function NewInventoryItemPage({
               entityCode:      `${itemCode}-${String(i + 1).padStart(2, "0")}`,
               status:          "AVAILABLE" as const,
               condition,
+              location:        resolved.type.tracked ? (location || null) : null,
             })),
           });
+        }
+
+        // The opening stock sits in that room (items counted by quantity; tracked units carry it themselves).
+        if (location && !uncountable && !resolved.type.tracked && quantity > 0) {
+          await tx.itemLocationStock.create({ data: { inventoryItemId: created.id, location, quantity: Math.trunc(quantity) } });
         }
 
         await logActivity({

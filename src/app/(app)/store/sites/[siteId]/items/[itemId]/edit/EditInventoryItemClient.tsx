@@ -7,10 +7,18 @@ import { useSearchParams } from "next/navigation";
 import { useThemeMode } from "@/context/ThemeContext";
 import ItemTypePicker from "@/components/ItemTypePicker";
 import type { TypeOption } from "@/lib/item-type-registry";
+import RoomsEditor, { type RoomRowInput } from "@/components/RoomsEditor";
 
 export default function EditInventoryItemClient({
-  site, item, instanceCount, action, typeOptions, canManageTypes,
+  site, item, instanceCount, action, typeOptions, canManageTypes, rooms: initialRooms, unitRoomsText, roomOptions, tracked,
+  conditionParts = [], unitConditionsText = "",
 }: {
+  conditionParts?:     { condition: string; quantity: number }[];   // stock per condition now
+  unitConditionsText?: string;                                      // tracked items: conditions of the units
+  rooms:          RoomRowInput[];   // quantity items: count per room
+  unitRoomsText:  string;           // tracked items: where the units are
+  roomOptions:    string[];         // room names used in this warehouse
+  tracked:        boolean;          // current type tracks units one by one
   site: { id: string; name: string; location: string | null };
   typeOptions:    TypeOption[];
   canManageTypes: boolean;
@@ -24,6 +32,7 @@ export default function EditInventoryItemClient({
     itemCode:         string | null;
     manufacturer:     string | null;
     model:            string | null;
+    location:         string | null;
     quantity:         number;
     uncountable:      boolean;
     unit:             string | null;
@@ -45,6 +54,29 @@ export default function EditInventoryItemClient({
   const [uncountable, setUncountable] = useState(item.uncountable);
   const [quantity,    setQuantity]    = useState(item.quantity);
   const [generate,    setGenerate]    = useState(false);
+  const [rooms,       setRooms]       = useState<RoomRowInput[]>(initialRooms);
+  // Rooms follow the type being chosen: units carry their own room when the type tracks units.
+  const trackedNow   = typeOptions.find((o) => o.id === typeId)?.tracked ?? tracked;
+  const roomsSum     = rooms.reduce((s, r) => s + (Number.isFinite(r.quantity) && r.quantity > 0 ? Math.floor(r.quantity) : 0), 0);
+  const roomsTooMany = !uncountable && !trackedNow && roomsSum > (quantity || 0);
+
+  // Split by condition (items counted by quantity): the main condition holds whatever the others don't.
+  const [mainCond, setMainCond] = useState(item.condition || "NEW");
+  const [others,   setOthers]   = useState<Record<string, number>>(() =>
+    Object.fromEntries(conditionParts.filter((p) => p.condition !== (item.condition || "NEW")).map((p) => [p.condition, p.quantity])));
+  const othersSum    = Object.entries(others).reduce((s, [c, n]) => s + (c !== mainCond && n > 0 ? Math.floor(n) : 0), 0);
+  const splitsStock  = !uncountable && !trackedNow;
+  const condTooMany  = splitsStock && othersSum > (quantity || 0);
+  const changeMain = (next: string) => {
+    // The old main condition keeps its count; the new main one takes the rest.
+    setOthers((o) => {
+      const rest = Math.max(0, (quantity || 0) - Object.entries(o).reduce((s, [c, n]) => s + (c !== mainCond && n > 0 ? n : 0), 0));
+      const copy = { ...o, [mainCond]: rest };
+      delete copy[next];
+      return copy;
+    });
+    setMainCond(next);
+  };
 
   const missingUnits = Math.max(0, Math.trunc(quantity || 0) - instanceCount);
   const canGenerate  = !uncountable && missingUnits > 0;
@@ -129,6 +161,24 @@ export default function EditInventoryItemClient({
               </Field>
             </div>
 
+            {uncountable && (
+              <Field label="Location in warehouse" dark={dark}>
+                <input name="location" defaultValue={item.location ?? ""} maxLength={120} list="rooms-editor-options"
+                  placeholder="optional, e.g. Shelf B3, Rack 2, Container 1"
+                  title="Location in warehouse" className={inputCls} />
+              </Field>
+            )}
+            {!uncountable && trackedNow && (
+              <div className={`rounded-xl border px-4 py-3 text-sm ${dark ? "border-white/10 bg-white/5 text-slate-300" : "border-[#e7dfd4] bg-[#fffdfa] text-[#5b564d]"}`}>
+                <span className="font-semibold">Rooms:</span> {unitRoomsText || "no rooms set yet"}
+                <span className={dark ? "text-slate-500" : "text-[#8b857c]"}> · Each unit has its own room. </span>
+                <Link href={`/store/sites/${site.id}/items/${item.id}/devices`} className="font-semibold text-sky-600 hover:underline">
+                  Set rooms on the units page
+                </Link>
+              </div>
+            )}
+            <input type="hidden" name="roomsJson" value={JSON.stringify(rooms)} />
+
             <div className="space-y-3">
               <label className={`flex items-center gap-3 cursor-pointer w-fit rounded-xl border px-4 py-3 transition ${
                 uncountable
@@ -161,6 +211,12 @@ export default function EditInventoryItemClient({
                     <input name="unit" defaultValue={item.unit ?? ""}
                       placeholder="e.g. pcs, rolls" title="Unit" className={inputCls} />
                   </Field>
+                  {!trackedNow && (
+                    <div className="md:col-span-2">
+                      <RoomsEditor rooms={rooms} onChange={setRooms} total={quantity || 0} unit={item.unit || "pcs"}
+                        options={roomOptions} dark={dark} onSetTotal={setQuantity} />
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="grid gap-4 md:grid-cols-2">
@@ -208,8 +264,8 @@ export default function EditInventoryItemClient({
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Condition (applies to all units)" dark={dark}>
-                <select name="condition" defaultValue={item.condition ?? "NEW"}
+              <Field label={splitsStock ? "Main condition" : trackedNow && !uncountable ? "Condition for new units" : "Condition"} dark={dark}>
+                <select name="condition" value={mainCond} onChange={(e) => changeMain(e.target.value)}
                   title="Condition" className={inputCls}>
                   <option value="NEW">NEW</option>
                   <option value="UNUSED">UNUSED</option>
@@ -217,7 +273,44 @@ export default function EditInventoryItemClient({
                   <option value="FAULTY">FAULTY</option>
                 </select>
               </Field>
+              {trackedNow && !uncountable && (
+                <div className={`self-end rounded-xl border px-4 py-3 text-sm ${dark ? "border-white/10 bg-white/5 text-slate-300" : "border-[#e7dfd4] bg-[#fffdfa] text-[#5b564d]"}`}>
+                  <span className="font-semibold">Units:</span> {unitConditionsText || "—"}
+                  <span className={dark ? "text-slate-500" : "text-[#8b857c]"}> · Each unit has its own condition. </span>
+                  <Link href={`/store/sites/${site.id}/items/${item.id}/devices`} className="font-semibold text-sky-600 hover:underline">
+                    Change on the units page
+                  </Link>
+                </div>
+              )}
             </div>
+
+            {splitsStock && (
+              <div className={`rounded-xl border p-4 ${dark ? "border-white/10 bg-white/5" : "border-[#e7dfd4] bg-[#fffdfa]"}`}>
+                <div className={`mb-3 text-sm font-semibold ${dark ? "text-slate-100" : "text-[#1a1814]"}`}>Stock by condition</div>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  {(["NEW", "UNUSED", "USED", "FAULTY"] as const).map((c) => (
+                    <label key={c} className="block">
+                      <span className={`mb-1 block text-[11px] font-semibold uppercase tracking-wide ${dark ? "text-slate-400" : "text-[#8b857c]"}`}>
+                        {c}{c === mainCond ? " (main)" : ""}
+                      </span>
+                      {c === mainCond ? (
+                        <div className={`${inputCls} font-semibold`}>{Math.max(0, (quantity || 0) - othersSum)}</div>
+                      ) : (
+                        <input type="number" min="0" value={others[c] ?? 0}
+                          onChange={(e) => setOthers((o) => ({ ...o, [c]: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))}
+                          className={inputCls} title={`${c} quantity`} />
+                      )}
+                    </label>
+                  ))}
+                </div>
+                <div className={`mt-2 text-xs ${condTooMany ? (dark ? "text-red-300" : "text-red-700") : dark ? "text-slate-500" : "text-[#8b857c]"}`}>
+                  {condTooMany
+                    ? `The other conditions add up to ${othersSum}, more than the quantity (${quantity || 0}).`
+                    : "The main condition holds whatever the others don't. Faulty stock is shown but doesn't count towards low-stock alerts."}
+                </div>
+              </div>
+            )}
+            <input type="hidden" name="conditionsJson" value={JSON.stringify(others)} />
 
             {!uncountable && (
               <div className={`text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
@@ -248,10 +341,10 @@ export default function EditInventoryItemClient({
             )}
 
             <div className="flex flex-wrap items-center gap-2 pt-2">
-              <button type="submit" className={dark
+              <button type="submit" disabled={roomsTooMany || condTooMany} className={`disabled:cursor-not-allowed disabled:opacity-50 ${dark
                 ? "rounded-xl bg-[linear-gradient(135deg,#1d5fa8,#3b82f6)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95"
                 : "rounded-xl bg-[#1a1814] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#2d2924]"
-              }>
+              }`}>
                 Save Changes
               </button>
               <Link href={`/store/sites/${site.id}`} className={dark

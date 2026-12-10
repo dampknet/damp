@@ -7,6 +7,7 @@ import { getAwaitingReturns } from "@/lib/deliveries";
 import { enableStandardTypes } from "@/lib/item-type-registry";
 import { accessOf, storeFilter } from "@/lib/access";
 import StoreDashboardClient from "./StoreDashboardClient";
+import { seesAllRequests, seesApprovals } from "@/lib/approvals";
 
 export default async function StoreDashboardPage() {
   const profile = await getCurrentProfile();
@@ -207,8 +208,15 @@ export default async function StoreDashboardPage() {
     redirect("/store?siteSuccess=Site+created+successfully");
   }
 
+  // Request approvals: waiting for me, and (logistics officer) waiting overall.
+  const approvals = {
+    mine: seesApprovals(profile) ? await prisma.issueRequest.count({ where: { authorizerId: profile!.id, status: "PENDING" } }) : null,
+    all:  seesAllRequests(profile) ? await prisma.issueRequest.count({ where: { status: { in: ["PENDING", "QUERIED"] } } }) : null,
+  };
+
   return (
     <StoreDashboardClient
+      approvals={approvals}
       role={role}
       canEdit={canEdit}
       email={profile?.email ?? null}

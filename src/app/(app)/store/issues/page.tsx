@@ -1,4 +1,4 @@
-import { accessOf, storeFilter } from "@/lib/access";
+import { accessOf, storeFilter, canEditStore } from "@/lib/access";
 import { prisma } from "@/lib/prisma";
 import { getCurrentProfile } from "@/lib/auth";
 import GlobalIssueLogClient from "./GlobalIssueLogClient";
@@ -66,6 +66,9 @@ export default async function GlobalIssueLogPage({
       returnedBy:       true,
       returnNote:       true,
       status:           true,
+      quantityUsed:     true,
+      quantityReturned: true,
+      destinationName:  true,
       inventoryItem: {
         select: {
           id:       true,
@@ -82,6 +85,8 @@ export default async function GlobalIssueLogPage({
       lines: {
         select: {
           id: true,
+          usedAt:     true,
+          returnedAt: true,
           assetInstance: {
             select: { id: true, entityCode: true, condition: true },
           },
@@ -97,8 +102,15 @@ export default async function GlobalIssueLogPage({
     groupMap.get(key)!.push(issue);
   }
 
+  // Approval status per waybill (waybills from before approvals have none).
+  const approvalOf = new Map((await prisma.issueRequest.findMany({
+    where:  { groupId: { in: [...groupMap.keys()] } },
+    select: { groupId: true, status: true },
+  })).map((r) => [r.groupId, r.status]));
+
   const trips = Array.from(groupMap.entries()).map(([groupId, issues]) => ({
     groupId,
+    approval:       approvalOf.get(groupId) ?? null,
     takenBy:        issues[0].takenBy,
     takenByContact: issues[0].takenByContact,
     authorizedBy:   issues[0].authorizedBy,
@@ -106,6 +118,7 @@ export default async function GlobalIssueLogPage({
     takenAt:        issues[0].takenAt,
     siteName:       issues[0].inventorySite.name,
     siteId:         issues[0].inventorySite.id,
+    canEdit:        canEditStore(profile, issues[0].inventorySite.id), // editor role + full access to that warehouse
     status: (() => {
       const returnable = issues.filter((i) => !!i.expectedReturnAt);
       if (returnable.length === 0) return "CLOSED";

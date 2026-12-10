@@ -24,6 +24,7 @@ export default function ReceiveReturnDialog({
   const [condition, setCond]    = useState<Condition>("NEW");
   const [units, setUnits]       = useState<Record<string, { checked: boolean; condition: Condition }>>({});
   const [note, setNote]         = useState("");
+  const [room, setRoom]         = useState("");
   const [error, setError]       = useState<string | null>(null);
   const [pending, start]        = useTransition();
 
@@ -36,6 +37,7 @@ export default function ReceiveReturnDialog({
       setBy(r.takenBy);
       setQty(r.outstanding);
       setCond(r.defaultCondition as Condition);
+      setRoom(r.roomMode === "quantity" ? r.defaultRoom : "");
       setUnits(Object.fromEntries(r.units.map((u) => [u.lineId, { checked: true, condition: u.condition as Condition }])));
     }).catch(() => !cancelled && setLoadErr("Could not load this item."));
     return () => { cancelled = true; };
@@ -47,8 +49,8 @@ export default function ReceiveReturnDialog({
     setError(null);
     if (!d) return;
     const res = await receiveReturnAction(d.tracked
-      ? { issueId, returnedBy, note, units: chosenUnits.map(([lineId, v]) => ({ lineId, condition: v.condition })) }
-      : { issueId, returnedBy, note, quantity: qty, condition });
+      ? { issueId, returnedBy, note, units: chosenUnits.map(([lineId, v]) => ({ lineId, condition: v.condition })), location: room }
+      : { issueId, returnedBy, note, quantity: qty, condition, location: room });
     if (res.ok) onDone(res.message);
     else setError(res.message);
   });
@@ -135,8 +137,17 @@ export default function ReceiveReturnDialog({
               )}
 
               <p className={`text-[11px] ${muted}`}>
-                Condition starts as it was when issued. Change it only if something came back different (e.g. Faulty) — it then goes to a separate stock line with that condition.
+                Condition starts as it was when issued. Change it only if something came back different (e.g. Faulty) — it goes back onto the same item, counted under that condition.
               </p>
+
+              {d.roomMode !== "none" && (
+                <div>
+                  <label className={label}>Back into room</label>
+                  <input value={room} onChange={(e) => setRoom(e.target.value)} maxLength={120} list="return-room-list" autoComplete="off"
+                    className={input} placeholder={d.roomMode === "units" ? "Same room each unit came from" : "No location"} />
+                  <datalist id="return-room-list">{d.rooms.map((x) => <option key={x} value={x} />)}</datalist>
+                </div>
+              )}
 
               <div>
                 <label className={label}>Note (optional)</label>

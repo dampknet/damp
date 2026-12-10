@@ -8,7 +8,7 @@ import { useThemeMode } from "@/context/ThemeContext";
 import { Html5QrcodeScanner } from "html5-qrcode";
 import { QrCode, X, Loader2, CheckCircle2, PlusCircle, Printer, Trash2 } from "lucide-react";
 
-export default function DeviceManagementClient({ item, canEdit }: any) {
+export default function DeviceManagementClient({ item, canEdit, rooms = [] }: any) {
   const { mode } = useThemeMode();
   const dark     = mode === "dark";
   const router   = useRouter();
@@ -259,6 +259,8 @@ export default function DeviceManagementClient({ item, canEdit }: any) {
           </div>
         </div>
 
+        <datalist id="unit-room-options">{(rooms as string[]).map((r) => <option key={r} value={r} />)}</datalist>
+
         {/* Table */}
         <div className={`table-container ${dark
           ? "rounded-2xl border border-white/10 bg-white/5"
@@ -275,6 +277,7 @@ export default function DeviceManagementClient({ item, canEdit }: any) {
                   <th className="px-6 py-4">Entity Code</th>
                   <th className="px-6 py-4">Item Code</th>
                   <th className="px-6 py-4">Model</th>
+                  <th className="px-6 py-4">Room</th>
                   <th className="px-6 py-4 text-center">Condition</th>
                   {hasPermission && <th className="px-4 py-4 w-12 no-print" />} {/* ✅ delete col */}
                 </tr>
@@ -282,7 +285,7 @@ export default function DeviceManagementClient({ item, canEdit }: any) {
               <tbody className={dark ? "divide-y divide-white/5" : "divide-y divide-slate-200"}>
                 {localUnits.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-6 py-16 text-center opacity-30 italic font-black text-sm uppercase tracking-widest">
+                    <td colSpan={7} className="px-6 py-16 text-center opacity-30 italic font-black text-sm uppercase tracking-widest">
                       No units yet — scan or add below
                     </td>
                   </tr>
@@ -366,6 +369,30 @@ export default function DeviceManagementClient({ item, canEdit }: any) {
                           placeholder="—"
                           className={inputClass}
                         />
+                      </td>
+
+                      {/* Room in the warehouse */}
+                      <td className="px-6 py-5">
+                        <input
+                          value={unit.location || ""}
+                          title={`Room ${index + 1}`}
+                          aria-label={`Room ${index + 1}`}
+                          disabled={!hasPermission}
+                          list="unit-room-options"
+                          autoComplete="off"
+                          maxLength={120}
+                          onChange={(e) =>
+                            setLocalUnits((prev: any) =>
+                              prev.map((u: any) => u.id === unit.id ? { ...u, location: e.target.value } : u)
+                            )
+                          }
+                          onBlur={(e) => updateUnit(unit.id, { location: e.target.value })}
+                          placeholder="—"
+                          className={inputClass.replace("font-mono ", "")}
+                        />
+                        {unit.status === "CHECKED_OUT" && (
+                          <div className="mt-0.5 text-[10px] font-semibold text-amber-500">Issued out</div>
+                        )}
                       </td>
 
                       {/* Condition */}

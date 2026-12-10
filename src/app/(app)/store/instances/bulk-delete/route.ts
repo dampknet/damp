@@ -1,4 +1,6 @@
 import { notifyStockDrop } from "@/lib/notifications";
+import { reconcileRooms } from "@/lib/rooms-db";
+import { reconcileConditions, refreshStatus } from "@/lib/conditions-db";
 import { editorForItem } from "@/lib/access";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -41,6 +43,11 @@ export async function POST(req: Request) {
         },
       }),
     ]);
+
+    // Stock went down: room counts may not add up to more than what is left.
+    await reconcileRooms(prisma, itemId);
+    await reconcileConditions(prisma, itemId);
+    await refreshStatus(prisma, itemId);
 
     await notifyStockDrop(itemId, ids.length, profile?.email ?? null);
 

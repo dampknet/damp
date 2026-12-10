@@ -143,6 +143,13 @@ model UserProfile {
   // true = every warehouse at full level; false = only the warehouses in storeAccessList.
   allStores           Boolean   @default(true)
   storeAccessList     UserStoreAccess[]
+  // Request approvals: who may authorize requests, and where. Logistics officers authorize everywhere
+  // and see every request.
+  canAuthorize        Boolean   @default(false)
+  authorizeAll        Boolean   @default(false)
+  isLogisticsOfficer  Boolean   @default(false)
+  authorizeList       UserAuthorizeSite[]
+  requestsToApprove   IssueRequest[]  @relation("RequestAuthorizer")
   // Email alerts (set by a master admin). Kinds: ISSUED, DELIVERED, RETURNED, STOCK.
   emailAlerts         Boolean   @default(false)
   emailAlertKinds     String[]  @default([])
@@ -154,6 +161,60 @@ model UserProfile {
 enum StoreAccessLevel {
   FULL // whatever the user's role allows
   VIEW // read-only at this warehouse
+}
+
+// Warehouses a user may authorize requests for (when canAuthorize is on and authorizeAll is off).
+model UserAuthorizeSite {
+  id              String   @id @default(cuid())
+  userId          String
+  inventorySiteId String
+  createdAt       DateTime @default(now())
+
+  user          UserProfile   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  inventorySite InventorySite @relation(fields: [inventorySiteId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, inventorySiteId])
+  @@index([inventorySiteId])
+}
+
+enum RequestApproval {
+  PENDING
+  APPROVED
+  QUERIED
+}
+
+// One per request (waybill / groupId): who must authorize it and what they decided.
+// Waybills from before approvals have none.
+model IssueRequest {
+  id              String          @id @default(cuid())
+  groupId         String          @unique
+  inventorySiteId String
+  authorizerId    String?
+  authorizerName  String
+  authorizerEmail String?
+  status          RequestApproval @default(PENDING)
+  selfAuthorized  Boolean         @default(false)
+  requestedBy     String?         // email of the user who entered the request
+  requesterName   String
+  decidedAt       DateTime?
+  decidedByEmail  String?
+  decidedByName   String?
+  onBehalf        Boolean         @default(false) // approved by a logistics officer for the authorizer
+  note            String?
+  emailSentAt     DateTime?
+  emailError      String?
+  reminderCount   Int             @default(0)
+  lastReminderAt  DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  inventorySite InventorySite @relation(fields: [inventorySiteId], references: [id])
+  authorizer    UserProfile?  @relation("RequestAuthorizer", fields: [authorizerId], references: [id], onDelete: SetNull)
+
+  @@index([inventorySiteId])
+  @@index([authorizerId])
+  @@index([status])
+  @@index([createdAt])
 }
 
 // Which warehouses a user may see (used when UserProfile.allStores is false).
@@ -372,6 +433,8 @@ model InventorySite {
   warehouseIssues WarehouseIssue[]
   itemTypes       WarehouseItemType[]
   userAccess      UserStoreAccess[]
+  authorizers     UserAuthorizeSite[]
+  requests        IssueRequest[]
 
   @@unique([name, isDeleted])
   @@index([isDeleted])
@@ -391,6 +454,10 @@ model InventoryItem {
   description      String?
   manufacturer     String?
   model            String?
+  // Label for where it sits (shelf, rack, …). For items counted by quantity the per-room counts are in
+  // ItemLocationStock, and for items tracked unit by unit in AssetInstance.location; this stays as the
+  // default room for restocks (and the only location for N/A items).
+  location         String?
   quantity         Int                 @default(0)
   uncountable      Boolean             @default(false)
   unit             String?
@@ -412,6 +479,8 @@ model InventoryItem {
   restocks        InventoryRestock[]
   issues          InventoryIssue[]
   warehouseIssues WarehouseIssue[]
+  rooms           ItemLocationStock[]
+  conditionStock  ItemConditionStock[]
 
   @@index([inventorySiteId])
   @@index([itemType])
@@ -433,6 +502,7 @@ model AssetInstance {
   manufacturer    String?
   condition       EquipmentCondition  @default(NEW)
   status          InventoryItemStatus @default(AVAILABLE)
+  location        String?             // room in the warehouse (kept while issued, so a return goes back there)
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
 
@@ -442,6 +512,39 @@ model AssetInstance {
   @@index([inventoryItemId])
   @@index([entityCode])
   @@index([serialNumber])
+}
+
+// How many of an item (counted by quantity) are in each room of its warehouse.
+// The item's quantity is the total; anything not in a room counts as "no location".
+// Stock in a condition other than the item's main condition (items counted by quantity).
+// The rest of the quantity is in the main condition (InventoryItem.condition). Units of tracked items
+// carry their own condition instead.
+model ItemConditionStock {
+  id              String             @id @default(cuid())
+  inventoryItemId String
+  condition       EquipmentCondition
+  quantity        Int                @default(0)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@unique([inventoryItemId, condition])
+  @@index([inventoryItemId])
+}
+
+model ItemLocationStock {
+  id              String   @id @default(cuid())
+  inventoryItemId String
+  location        String
+  quantity        Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  @@unique([inventoryItemId, location])
+  @@index([inventoryItemId])
 }
 
 model InventoryRestock {
@@ -454,6 +557,7 @@ model InventoryRestock {
   supplier        String?
   receivedBy      String?
   note            String?
+  location        String?   // room the new stock was put into
   createdAt       DateTime  @default(now())
 
   inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
@@ -505,6 +609,7 @@ model WarehouseIssue {
   quantityTaken     Int                  @default(1)
   takenBy           String
   takenByContact    String?
+  takenByDepartment String?
   authorizedBy      String?
   conditionAtIssue  String?
   purpose           String
@@ -526,6 +631,8 @@ model WarehouseIssue {
   // quantityUsed is null until someone reports how many were used.
   quantityUsed      Int?
   quantityReturned  Int                  @default(0)
+  // Rooms the stock was taken from: [{ "location": "Room 2" | null, "quantity": 3 }]
+  fromLocations     Json?
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 

@@ -1,7 +1,9 @@
+import { refreshStatus } from "@/lib/conditions-db";
 import { editorForInstance } from "@/lib/access";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentProfile } from "@/lib/auth";
+import { cleanRoom } from "@/lib/rooms";
 
 export async function PATCH(
   req: Request,
@@ -46,8 +48,12 @@ export async function PATCH(
         status:       json.status,
         manufacturer: json.manufacturer,
         model:        json.model,
+        ...(json.location !== undefined ? { location: cleanRoom(json.location) || null } : {}),
       },
     });
+
+    // A unit marked Faulty (or fixed) changes the item's usable stock.
+    if (json.condition !== undefined || json.status !== undefined) await refreshStatus(prisma, updated.inventoryItemId);
 
     return NextResponse.json(updated);
   } catch (error: any) {

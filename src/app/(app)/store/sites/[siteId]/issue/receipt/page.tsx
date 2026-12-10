@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { parseTakes, takesText } from "@/lib/rooms";
 import { prisma } from "@/lib/prisma";
 import { getCurrentProfile } from "@/lib/auth";
 import { toDateInput, isBackdated } from "@/lib/issue-date";
@@ -33,6 +34,7 @@ export default async function ReceiptPage({
       quantityTaken:    true,
       takenBy:          true,
       takenByContact:   true,
+      takenByDepartment: true,
       authorizedBy:     true,
       purpose:          true,
       takenAt:          true,
@@ -41,6 +43,7 @@ export default async function ReceiptPage({
       status:           true,
       conditionAtIssue: true,   // ✅
       destinationName:  true,
+      fromLocations:    true,
       inventoryItem: {
         select: {
           id:       true,
@@ -54,7 +57,7 @@ export default async function ReceiptPage({
         select: {
           id:            true,             // ✅ needed for per-line delete
           assetInstance: {
-            select: { entityCode: true, condition: true },
+            select: { entityCode: true, condition: true, location: true },
           },
         },
       },
@@ -64,6 +67,28 @@ export default async function ReceiptPage({
   if (!issues.length) return notFound();
 
   const first = issues[0];
+
+  // Approval (requests made since approvals started; older waybills have none).
+  const request = await prisma.issueRequest.findUnique({
+    where:  { groupId },
+    select: { status: true, authorizerName: true, selfAuthorized: true, decidedAt: true, decidedByName: true, onBehalf: true, note: true, emailError: true },
+  });
+  const fmt = (d: Date) => d.toLocaleString("en-GB", { timeZone: "Africa/Accra", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const approval = request ? {
+    status:         request.status,
+    authorizerName: request.authorizerName,
+    line: request.status === "PENDING"
+      ? "Awaiting approval"
+      : request.status === "QUERIED"
+        ? `Queried by ${request.decidedByName ?? request.authorizerName}${request.decidedAt ? ` · ${fmt(request.decidedAt)}` : ""}`
+        : request.selfAuthorized
+          ? `Self-authorized · ${request.decidedAt ? fmt(request.decidedAt) : ""}`
+          : request.onBehalf
+            ? `Approved by ${request.decidedByName} for ${request.authorizerName} · ${request.decidedAt ? fmt(request.decidedAt) : ""}`
+            : `Approved · ${request.decidedAt ? fmt(request.decidedAt) : ""}`,
+    note:       request.status === "QUERIED" ? request.note : null,
+    emailError: request.status === "PENDING" && !!request.emailError,
+  } : null;
 
   // Build receipt rows — one per entity for tracked, one per issue for bulk
   const receiptRows: {
@@ -75,6 +100,7 @@ export default async function ReceiptPage({
     condition:   string;
     returnable:  boolean;
     destination: string;
+    fromRoom:    string;
   }[] = [];
 
   for (const issue of issues) {
@@ -89,6 +115,7 @@ export default async function ReceiptPage({
           condition:   line.assetInstance.condition,
           returnable:  !!issue.expectedReturnAt,
           destination: issue.destinationName ?? "",
+          fromRoom:    line.assetInstance.location ?? "",
         });
       }
     } else {
@@ -101,6 +128,7 @@ export default async function ReceiptPage({
         condition:   (issue as any).conditionAtIssue ?? "",
         returnable:  !!issue.expectedReturnAt,
         destination: issue.destinationName ?? "",
+        fromRoom:    takesText(parseTakes(issue.fromLocations)),
       });
     }
   }
@@ -111,6 +139,8 @@ export default async function ReceiptPage({
       groupId={groupId}
       requesterName={first.takenBy}
       requesterContact={first.takenByContact ?? ""}
+      department={first.takenByDepartment ?? ""}
+      approval={approval}
       authorizedBy={first.authorizedBy ?? ""}
       purpose={first.purpose}
       date={first.takenAt.toLocaleDateString("en-GB")}
