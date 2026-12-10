@@ -227,12 +227,12 @@ export default function BulkReturnDialog({
                                     </label>
                                   </div>
                                 )}
-                                {d.roomMode !== "none" && (
+                                {d.roomMode !== "none" && d.rooms.length > 0 && (
                                   <label className={`flex items-center gap-2 text-xs font-semibold ${muted}`}>
-                                    <span className="shrink-0">Back into room</span>
+                                    <span className="shrink-0">Back into location</span>
                                     <input value={r.room} onChange={(e) => set(d.issueId, { room: e.target.value })} maxLength={120}
                                       list={`return-rooms-${d.issueId}`} autoComplete="off"
-                                      placeholder={d.roomMode === "units" ? "Same room each unit came from" : "No location"}
+                                      placeholder={d.roomMode === "units" ? "Same location each unit came from" : "No location"}
                                       className={`min-w-0 flex-1 ${small} py-1.5`} />
                                     <datalist id={`return-rooms-${d.issueId}`}>
                                       {d.rooms.map((x) => <option key={x} value={x} />)}

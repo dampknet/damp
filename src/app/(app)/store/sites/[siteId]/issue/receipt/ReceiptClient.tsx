@@ -298,7 +298,7 @@ export default function ReceiptClient({
                         {row.description}
                         {row.fromRoom && (
                           <div className={dark ? "mt-0.5 text-[11px] font-normal text-violet-300" : "mt-0.5 text-[11px] font-normal text-violet-700"}>
-                            From store room: {row.fromRoom}
+                            From location: {row.fromRoom}
                           </div>
                         )}
                       </td>

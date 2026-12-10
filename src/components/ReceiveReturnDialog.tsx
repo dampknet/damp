@@ -140,11 +140,11 @@ export default function ReceiveReturnDialog({
                 Condition starts as it was when issued. Change it only if something came back different (e.g. Faulty) — it goes back onto the same item, counted under that condition.
               </p>
 
-              {d.roomMode !== "none" && (
+              {d.roomMode !== "none" && d.rooms.length > 0 && (
                 <div>
-                  <label className={label}>Back into room</label>
+                  <label className={label}>Back into location</label>
                   <input value={room} onChange={(e) => setRoom(e.target.value)} maxLength={120} list="return-room-list" autoComplete="off"
-                    className={input} placeholder={d.roomMode === "units" ? "Same room each unit came from" : "No location"} />
+                    className={input} placeholder={d.roomMode === "units" ? "Same location each unit came from" : "No location"} />
                   <datalist id="return-room-list">{d.rooms.map((x) => <option key={x} value={x} />)}</datalist>
                 </div>
               )}

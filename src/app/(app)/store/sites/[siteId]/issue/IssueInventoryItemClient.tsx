@@ -752,10 +752,10 @@ export default function IssueInventoryItemClient({
                           <label data-noscan className={`mt-1 flex items-center gap-1.5 text-[10px] font-semibold ${dark ? "text-violet-300" : "text-violet-700"}`}>
                             From
                             <select value={b.fromRoom ?? ANY_ROOM} onChange={(e) => setRowRoom(b.id, e.target.value)}
-                              aria-label={`Room to take ${b.name} from`}
+                              aria-label={`Location to take ${b.name} from`}
                               className={`max-w-[190px] rounded-lg border px-1.5 py-1 text-[11px] outline-none ${
                                 over ? "border-rose-500" : dark ? "border-white/10" : "border-[#ddd5c9]"} ${dark ? "bg-[#101720] text-slate-100" : "bg-white text-slate-900"}`}>
-                              <option value={ANY_ROOM}>Any room (fullest first)</option>
+                              <option value={ANY_ROOM}>Any location (fullest first)</option>
                               {rooms.map((r) => (
                                 <option key={r.location ?? ""} value={r.location ?? ""}>
                                   {r.location ?? "No location"} ({r.quantity ?? 0} left)
@@ -1105,7 +1105,7 @@ export default function IssueInventoryItemClient({
                     alert(`Choose a destination for:\n\n${missingDestinations.map((b) => `• ${b.name}`).join("\n")}`);
                   } else if (tooManyFromRoom.length > 0) {
                     e.preventDefault();
-                    alert(`Not enough in the chosen room:\n\n${tooManyFromRoom.map((b) => `• ${b.name}: ${roomLimit(b)} left in ${b.fromRoom || "No location"}`).join("\n")}\n\nLower the quantity or choose "Any room".`);
+                    alert(`Not enough in the chosen location:\n\n${tooManyFromRoom.map((b) => `• ${b.name}: ${roomLimit(b)} left in ${b.fromRoom || "No location"}`).join("\n")}\n\nLower the quantity or choose "Any location".`);
                   } else if (tooManyFromCondition.length > 0) {
                     e.preventDefault();
                     alert(`Not enough in the chosen condition:\n\n${tooManyFromCondition.map((b) => `• ${b.name}: ${condLimit(b)} ${b.bulkCondition} left`).join("\n")}\n\nLower the quantity or choose another condition.`);

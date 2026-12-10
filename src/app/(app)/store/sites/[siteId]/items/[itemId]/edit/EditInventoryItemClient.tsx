@@ -55,6 +55,9 @@ export default function EditInventoryItemClient({
   const [quantity,    setQuantity]    = useState(item.quantity);
   const [generate,    setGenerate]    = useState(false);
   const [rooms,       setRooms]       = useState<RoomRowInput[]>(initialRooms);
+  // No item in this warehouse has a location yet: just one optional Location box (no per-location table).
+  const simpleLocation = roomOptions.length === 0 && initialRooms.length === 0;
+  const [locText,     setLocText]     = useState("");
   // Rooms follow the type being chosen: units carry their own room when the type tracks units.
   const trackedNow   = typeOptions.find((o) => o.id === typeId)?.tracked ?? tracked;
   const roomsSum     = rooms.reduce((s, r) => s + (Number.isFinite(r.quantity) && r.quantity > 0 ? Math.floor(r.quantity) : 0), 0);
@@ -168,16 +171,18 @@ export default function EditInventoryItemClient({
                   title="Location in warehouse" className={inputCls} />
               </Field>
             )}
-            {!uncountable && trackedNow && (
+            {!uncountable && trackedNow && roomOptions.length > 0 && (
               <div className={`rounded-xl border px-4 py-3 text-sm ${dark ? "border-white/10 bg-white/5 text-slate-300" : "border-[#e7dfd4] bg-[#fffdfa] text-[#5b564d]"}`}>
-                <span className="font-semibold">Rooms:</span> {unitRoomsText || "no rooms set yet"}
-                <span className={dark ? "text-slate-500" : "text-[#8b857c]"}> · Each unit has its own room. </span>
+                <span className="font-semibold">Locations:</span> {unitRoomsText || "none set yet"}
+                <span className={dark ? "text-slate-500" : "text-[#8b857c]"}> · Each unit has its own location. </span>
                 <Link href={`/store/sites/${site.id}/items/${item.id}/devices`} className="font-semibold text-sky-600 hover:underline">
-                  Set rooms on the units page
+                  Set locations on the units page
                 </Link>
               </div>
             )}
-            <input type="hidden" name="roomsJson" value={JSON.stringify(rooms)} />
+            <input type="hidden" name="roomsJson" value={JSON.stringify(simpleLocation
+              ? (locText.trim() ? [{ location: locText.trim(), quantity: quantity || 0 }] : [])
+              : rooms)} />
 
             <div className="space-y-3">
               <label className={`flex items-center gap-3 cursor-pointer w-fit rounded-xl border px-4 py-3 transition ${
@@ -211,7 +216,16 @@ export default function EditInventoryItemClient({
                     <input name="unit" defaultValue={item.unit ?? ""}
                       placeholder="e.g. pcs, rolls" title="Unit" className={inputCls} />
                   </Field>
-                  {!trackedNow && (
+                  {!trackedNow && simpleLocation && (
+                    <div className="md:col-span-2">
+                      <Field label="Location in warehouse (optional)" dark={dark}>
+                        <input value={locText} onChange={(e) => setLocText(e.target.value)} maxLength={120}
+                          placeholder="e.g. Room 2, Shelf B3 — leave blank if not kept in a set place"
+                          title="Location in warehouse" className={inputCls} />
+                      </Field>
+                    </div>
+                  )}
+                  {!trackedNow && !simpleLocation && (
                     <div className="md:col-span-2">
                       <RoomsEditor rooms={rooms} onChange={setRooms} total={quantity || 0} unit={item.unit || "pcs"}
                         options={roomOptions} dark={dark} onSetTotal={setQuantity} />

@@ -9,6 +9,8 @@ import { Html5QrcodeScanner } from "html5-qrcode";
 import { QrCode, X, Loader2, CheckCircle2, PlusCircle, Printer, Trash2 } from "lucide-react";
 
 export default function DeviceManagementClient({ item, canEdit, rooms = [] }: any) {
+  // Locations only show once at least one item in this warehouse has one.
+  const showLocation = (rooms as string[]).length > 0;
   const { mode } = useThemeMode();
   const dark     = mode === "dark";
   const router   = useRouter();
@@ -277,7 +279,7 @@ export default function DeviceManagementClient({ item, canEdit, rooms = [] }: an
                   <th className="px-6 py-4">Entity Code</th>
                   <th className="px-6 py-4">Item Code</th>
                   <th className="px-6 py-4">Model</th>
-                  <th className="px-6 py-4">Room</th>
+                  {showLocation && <th className="px-6 py-4">Location</th>}
                   <th className="px-6 py-4 text-center">Condition</th>
                   {hasPermission && <th className="px-4 py-4 w-12 no-print" />} {/* ✅ delete col */}
                 </tr>
@@ -285,7 +287,7 @@ export default function DeviceManagementClient({ item, canEdit, rooms = [] }: an
               <tbody className={dark ? "divide-y divide-white/5" : "divide-y divide-slate-200"}>
                 {localUnits.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-6 py-16 text-center opacity-30 italic font-black text-sm uppercase tracking-widest">
+                    <td colSpan={showLocation ? 7 : 6} className="px-6 py-16 text-center opacity-30 italic font-black text-sm uppercase tracking-widest">
                       No units yet — scan or add below
                     </td>
                   </tr>
@@ -371,12 +373,12 @@ export default function DeviceManagementClient({ item, canEdit, rooms = [] }: an
                         />
                       </td>
 
-                      {/* Room in the warehouse */}
-                      <td className="px-6 py-5">
+                      {/* Location in the warehouse */}
+                      {showLocation && <td className="px-6 py-5">
                         <input
                           value={unit.location || ""}
-                          title={`Room ${index + 1}`}
-                          aria-label={`Room ${index + 1}`}
+                          title={`Location ${index + 1}`}
+                          aria-label={`Location ${index + 1}`}
                           disabled={!hasPermission}
                           list="unit-room-options"
                           autoComplete="off"
@@ -393,7 +395,7 @@ export default function DeviceManagementClient({ item, canEdit, rooms = [] }: an
                         {unit.status === "CHECKED_OUT" && (
                           <div className="mt-0.5 text-[10px] font-semibold text-amber-500">Issued out</div>
                         )}
-                      </td>
+                      </td>}
 
                       {/* Condition */}
                       <td className="px-6 py-5 text-center">

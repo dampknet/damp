@@ -144,7 +144,7 @@ export default async function EditInventoryItemPage({
     const finalType   = finalTypeId ? await prisma.itemType.findUnique({ where: { id: finalTypeId }, select: { tracked: true } }) : null;
     const roomsKept   = !uncountable && !isTrackedItem({ itemType: typeData?.itemType ?? safeItem.itemType, typeRef: finalType });
     const roomsTotal  = roomRows.reduce((sum, r) => sum + r.quantity, 0);
-    if (roomsKept && roomsTotal > Math.trunc(quantity)) fail(`The rooms add up to ${roomsTotal}, more than the quantity (${Math.trunc(quantity)}).`);
+    if (roomsKept && roomsTotal > Math.trunc(quantity)) fail(`The locations add up to ${roomsTotal}, more than the quantity (${Math.trunc(quantity)}).`);
     // The item's location label: N/A items type it; otherwise it follows the main room (default for restocks).
     const label = uncountable ? location : roomsKept ? ([...roomRows].sort((a, b) => b.quantity - a.quantity)[0]?.location ?? safeItem.location) : safeItem.location;
     delete otherCounts[condition];

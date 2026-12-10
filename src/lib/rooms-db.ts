@@ -50,7 +50,7 @@ export async function takeFromRooms(tx: Tx, itemId: string, qty: number, pick: s
 
   const name = cleanRoom(pick);
   if (!name) {
-    if (qty > none) throw new Error(`Only ${none} ${item.name} have no location set. Choose the room you are taking them from.`);
+    if (qty > none) throw new Error(`Only ${none} ${item.name} have no location set. Choose the location you are taking them from.`);
     return [{ location: null, quantity: qty }];
   }
   const room = rooms.find((r) => sameRoom(r.location, name));

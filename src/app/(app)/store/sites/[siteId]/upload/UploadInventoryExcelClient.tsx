@@ -306,7 +306,7 @@ export default function UploadInventoryExcelClient({
                   reorderlevel, targetstock level, condition
                 </div>
                 <div className={`mt-3 text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
-                  <span className="font-semibold">location</span> (optional): where the item sits in the warehouse, e.g. Room 2. The same item in two rooms? Put it on two rows with the same item code (or same name), one row per room, each with its quantity: it is imported as one item. Same for conditions: e.g. 300 New and 20 Used of the same item on two rows become one item with New 300 · Used 20.
+                  <span className="font-semibold">location</span> (optional): where the item sits in the warehouse, e.g. Room 2. The same item in two locations? Put it on two rows with the same item code (or same name), one row per location, each with its quantity: it is imported as one item. Same for conditions: e.g. 300 New and 20 Used of the same item on two rows become one item with New 300 · Used 20.
                 </div>
                 <div className={`mt-3 text-xs ${dark ? "text-slate-500" : "text-[#8b857c]"}`}>
                   <span className="font-semibold">itemtype</span> (and optional <span className="font-semibold">subtype</span>) used in {site.name}:{" "}

@@ -160,13 +160,13 @@ export default function RestockInventoryItemClient({
                 </div>
               )}
 
-              {selected && !selected.uncountable && (
+              {selected && !selected.uncountable && rooms.length > 0 && (
                 <div className="mt-4">
-                  <Field label="Put into room (optional)" dark={dark}>
+                  <Field label="Put into location (optional)" dark={dark}>
                     <input key={selected.id} name="location" defaultValue={selected.defaultRoom} maxLength={120}
                       list="restock-room-list" autoComplete="off"
-                      placeholder="e.g. Room 2 — leave blank if not kept in a set room"
-                      title="Room" className={inputCls} />
+                      placeholder="e.g. Room 2 — leave blank if not kept in a set location"
+                      title="Location" className={inputCls} />
                   </Field>
                   <datalist id="restock-room-list">{rooms.map((r) => <option key={r} value={r} />)}</datalist>
                 </div>
@@ -193,7 +193,7 @@ export default function RestockInventoryItemClient({
                     <div><span className="font-semibold">Condition now:</span> {selected.conditionsText}</div>
                   )}
                   {selected.roomsText && (
-                    <div><span className="font-semibold">In rooms now:</span> {selected.roomsText}</div>
+                    <div><span className="font-semibold">Locations now:</span> {selected.roomsText}</div>
                   )}
                   {selected.entityCodePreview !== "-" && (
                     <div><span className="font-semibold">Entity Codes (sample):</span> <span className="font-mono text-xs">{selected.entityCodePreview}</span></div>
